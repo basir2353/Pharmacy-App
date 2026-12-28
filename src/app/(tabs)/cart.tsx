@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CartItemCard } from '@/components/CartItemCard';
@@ -16,7 +17,7 @@ import { GlassCard, GlassInput } from '@/components/glass';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { useApp } from '@/context/AppContext';
 import { formatMoney } from '@/lib/format';
-import { colors, radii, spacing } from '@/theme';
+import { colors, radii, shadows, spacing } from '@/theme';
 
 export default function CartScreen() {
   const insets = useSafeAreaInsets();
@@ -57,7 +58,7 @@ export default function CartScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: 140 }]}
+        contentContainerStyle={[styles.content, { paddingBottom: 160 }]}
         showsVerticalScrollIndicator={false}
       >
         {cart.length === 0 ? (

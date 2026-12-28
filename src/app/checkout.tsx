@@ -16,7 +16,7 @@ import {
 import { isAddressComplete, missingAddressFields } from '@/lib/addressComplete';
 import { loadPublishedTestCards } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
-import { colors, radii, spacing } from '@/theme';
+import { colors, radii, shadows, spacing } from '@/theme';
 
 function paymentBadgeLabel(type: string) {
   if (type === 'cod') return 'COD';

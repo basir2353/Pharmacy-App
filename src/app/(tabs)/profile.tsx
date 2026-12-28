@@ -24,6 +24,8 @@ const MENU_SECTIONS = [
       { label: 'Reminders', icon: 'alarm-outline' as const, href: '/reminders' },
       { label: 'Favorites', icon: 'heart-outline' as const, href: '/favorites' },
       { label: 'Notifications', icon: 'notifications-outline' as const, href: '/notifications' },
+      { label: 'Scan history', icon: 'scan-outline' as const, href: '/scan-history' },
+      { label: 'Medicine safety', icon: 'shield-checkmark-outline' as const, href: '/medicine-safety' },
     ],
   },
   {
@@ -58,7 +60,7 @@ export default function ProfileScreen() {
       style={styles.screen}
       contentContainerStyle={[
         styles.content,
-        { paddingTop: insets.top + 12, paddingBottom: 140 },
+        { paddingTop: insets.top + 12, paddingBottom: 140 + Math.max(insets.bottom, 0) },
       ]}
       showsVerticalScrollIndicator={false}
     >

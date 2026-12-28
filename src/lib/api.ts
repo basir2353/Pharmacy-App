@@ -8,6 +8,7 @@ import {
   isReleaseApiUnconfigured,
   resolveApiCandidates,
 } from './apiConfig';
+import { normalizeCheckoutAddressCoords } from './checkoutAddress';
 import type {
   Address,
   AddressInput,
@@ -22,7 +23,10 @@ import type {
   Pharmacy,
   Prescription,
   Product,
+  ProductRatingSummary,
+  ProductReview,
   PromoInfo,
+  PublicProductReview,
   Reminder,
   SearchSuggestion,
   StoreAvailability,
@@ -90,6 +94,8 @@ const IMAGES: Record<string, number> = {
 };
 
 export type CatalogProduct = {
+  medicineId?: string | null;
+  barcode?: string;
   id: string;
   storeId: string;
   storeName: string;
@@ -106,6 +112,8 @@ export type CatalogProduct = {
   inStock: boolean;
   stock: number;
   rxRequired: boolean;
+  rating?: number;
+  reviewCount?: number;
   batch?: string;
   expiry?: string;
   expired?: boolean;
@@ -187,7 +195,11 @@ async function request(path: string, init: RequestInit = {}, timeoutMs = 20000) 
     error.code = 'API_BASE_UNCONFIGURED';
     throw error;
   }
-  const bases = [API_BASE, ...candidates.filter((candidate) => candidate !== API_BASE)].filter(Boolean);
+  // Prefer configured order (USB 127.0.0.1 first). Keep last-good base only as a soft hint after.
+  const bases = [
+    ...candidates,
+    ...(API_BASE && !candidates.includes(API_BASE) ? [API_BASE] : []),
+  ].filter(Boolean);
   let lastError: unknown;
 
   for (const base of bases) {
@@ -306,7 +318,16 @@ export async function loginCustomer(input: AuthCredentials): Promise<AuthSession
   }
 }
 
-export async function registerCustomer(input: RegisterCustomerInput): Promise<AuthSession> {
+export type RegisterCustomerResult =
+  | { kind: 'session'; session: AuthSession }
+  | {
+      kind: 'verify';
+      email: string;
+      message: string;
+      expiresInMinutes: number;
+    };
+
+export async function registerCustomer(input: RegisterCustomerInput): Promise<RegisterCustomerResult> {
   const previous = token;
   token = '';
   try {
@@ -328,6 +349,50 @@ export async function registerCustomer(input: RegisterCustomerInput): Promise<Au
         postalCode: input.postalCode?.trim() || undefined,
       }),
     })) as {
+      needsEmailVerification?: boolean;
+      email?: string;
+      message?: string;
+      expiresInMinutes?: number;
+      token?: string;
+      user?: {
+        id: string;
+        name: string;
+        email: string;
+        phone?: string | null;
+        city?: string | null;
+        role?: string;
+      };
+    };
+    if (payload.needsEmailVerification) {
+      return {
+        kind: 'verify',
+        email: payload.email || input.email.trim().toLowerCase(),
+        message: payload.message || 'Check your email for a verification code.',
+        expiresInMinutes: payload.expiresInMinutes ?? 15,
+      };
+    }
+    const session = toAuthSession(payload as { token: string; user: NonNullable<typeof payload.user> });
+    return { kind: 'session', session };
+  } catch (error) {
+    token = previous;
+    throw error;
+  }
+}
+
+export async function verifyCustomerEmail(input: {
+  email: string;
+  code: string;
+}): Promise<AuthSession> {
+  const previous = token;
+  token = '';
+  try {
+    const payload = (await request('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: input.email.trim().toLowerCase(),
+        code: input.code.trim(),
+      }),
+    })) as {
       token: string;
       user: {
         id: string;
@@ -338,12 +403,21 @@ export async function registerCustomer(input: RegisterCustomerInput): Promise<Au
         role?: string;
       };
     };
-    const session = toAuthSession(payload);
-    return session;
+    return toAuthSession(payload);
   } catch (error) {
     token = previous;
     throw error;
   }
+}
+
+export async function resendVerificationEmail(email: string): Promise<{
+  message: string;
+  expiresInMinutes?: number;
+}> {
+  return (await request('/auth/resend-verification', {
+    method: 'POST',
+    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+  })) as { message: string; expiresInMinutes?: number };
 }
 
 export async function persistCustomerSession(sessionToken: string): Promise<void> {
@@ -708,17 +782,21 @@ export async function loadMyOrders() {
       total: number;
       status: string;
       storeName: string;
+      riderName?: string | null;
       deliveryType: string;
       paymentLabel: string;
       createdAt: string;
       itemCount: number;
       items: {
+        id?: string;
         productId?: string | null;
         name: string;
         sku: string;
+        imageUrl?: string;
         unitPrice: number;
         quantity: number;
         lineTotal: number;
+        productReview?: ProductReview | null;
       }[];
     }[];
   };
@@ -736,9 +814,125 @@ export async function submitOrderReview(
   return payload;
 }
 
+export async function submitRiderReview(orderNumber: string, input: { rating: number; comment?: string }) {
+  return request(`/reviews/rider/orders/${encodeURIComponent(orderNumber)}`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }) as Promise<{ review: { rating: number; id: string } }>;
+}
+
+export async function loadMyRiderReviews() {
+  const payload = (await request('/reviews/rider/mine')) as { reviews: Array<{
+    id: string;
+    riderId: string;
+    riderName: string;
+    orderNumber: string;
+    rating: number;
+    comment: string;
+    status: string;
+    createdAt: string;
+  }> };
+  return payload.reviews;
+}
+
 export async function loadMyReviews(): Promise<StoreReview[]> {
   const payload = (await request('/reviews/mine')) as { reviews: StoreReview[] };
   return payload.reviews;
+}
+
+export async function loadProductReviews(productId: string, page = 1, limit = 10) {
+  return (await request(
+    `/reviews/products/${encodeURIComponent(productId)}?page=${page}&limit=${limit}`,
+  )) as {
+    summary: ProductRatingSummary;
+    page: number;
+    limit: number;
+    total: number;
+    items: PublicProductReview[];
+  };
+}
+
+export async function loadMyProductReviews(page = 1, limit = 20) {
+  return (await request(`/reviews/product-reviews/mine?page=${page}&limit=${limit}`)) as {
+    page: number;
+    limit: number;
+    total: number;
+    items: ProductReview[];
+  };
+}
+
+export type ReviewPhotoUpload = {
+  uri: string;
+  name?: string;
+  type?: string;
+};
+
+export async function submitProductReview(
+  orderItemId: string,
+  input: { rating: number; comment: string; photos?: ReviewPhotoUpload[] },
+) {
+  if (input.photos && input.photos.length > 0) {
+    const form = new FormData();
+    form.append('rating', String(input.rating));
+    form.append('comment', input.comment);
+    input.photos.forEach((photo, idx) => {
+      form.append('photos', {
+        uri: photo.uri,
+        name: photo.name || `review-${idx + 1}.jpg`,
+        type: photo.type || 'image/jpeg',
+      } as unknown as Blob);
+    });
+    const payload = (await request(
+      `/reviews/order-items/${encodeURIComponent(orderItemId)}`,
+      { method: 'POST', body: form },
+      45000,
+    )) as { review: ProductReview };
+    return payload.review;
+  }
+  const payload = (await request(`/reviews/order-items/${encodeURIComponent(orderItemId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ rating: input.rating, comment: input.comment }),
+  })) as { review: ProductReview };
+  return payload.review;
+}
+
+export async function updateProductReview(
+  reviewId: string,
+  input: {
+    rating: number;
+    comment: string;
+    existingPhotos?: string[];
+    newPhotos?: ReviewPhotoUpload[];
+  },
+) {
+  if (input.newPhotos && input.newPhotos.length > 0) {
+    const form = new FormData();
+    form.append('rating', String(input.rating));
+    form.append('comment', input.comment);
+    form.append('existingPhotos', JSON.stringify(input.existingPhotos ?? []));
+    input.newPhotos.forEach((photo, idx) => {
+      form.append('photos', {
+        uri: photo.uri,
+        name: photo.name || `review-${idx + 1}.jpg`,
+        type: photo.type || 'image/jpeg',
+      } as unknown as Blob);
+    });
+    const payload = (await request(
+      `/reviews/product-reviews/${encodeURIComponent(reviewId)}`,
+      { method: 'PATCH', body: form },
+      45000,
+    )) as { review: ProductReview };
+    return payload.review;
+  }
+  const payload = (await request(`/reviews/product-reviews/${encodeURIComponent(reviewId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      rating: input.rating,
+      comment: input.comment,
+      existingPhotos: input.existingPhotos,
+    }),
+  })) as { review: ProductReview };
+  return payload.review;
 }
 
 export async function buyAgain(orderNumber: string, storeId?: string, sku?: string) {
@@ -823,6 +1017,25 @@ export async function markNotificationsRead(ids?: string[], all?: boolean) {
     method: 'POST',
     body: JSON.stringify(all ? { all: true } : { ids }),
   });
+}
+
+/** Register / refresh FCM device token for this authenticated customer. */
+export async function registerCustomerPushToken(
+  token: string,
+  platform: 'android' | 'ios' = 'android',
+) {
+  return request('/notifications/push-token', {
+    method: 'POST',
+    body: JSON.stringify({ token, platform }),
+  }) as Promise<{ ok: boolean; id: string; platform: string; fcm?: unknown }>;
+}
+
+/** Remove one FCM token, or all tokens for this customer when omitted. */
+export async function clearCustomerPushToken(token?: string) {
+  return request('/notifications/push-token', {
+    method: 'DELETE',
+    body: JSON.stringify(token ? { token } : {}),
+  }) as Promise<{ ok: boolean }>;
 }
 
 export async function loadPrescriptions(): Promise<Prescription[]> {
@@ -1040,11 +1253,19 @@ export async function sendPharmacistMessage(text: string, storeId?: string) {
   return payload.message;
 }
 
-export async function chatWithHeraAi(input: { message: string; storeId?: string; history?: Array<{ role: 'user' | 'assistant'; text: string }> }) {
-  return request('/ai/chat', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }) as Promise<AiChatResponse>;
+export async function chatWithHeraAi(input: {
+  message: string;
+  storeId?: string;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+}) {
+  return request(
+    '/ai/chat',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    35000,
+  ) as Promise<AiChatResponse>;
 }
 
 export async function loadOrderByNumber(number: string) {
@@ -1086,6 +1307,23 @@ export async function loadOrderByNumber(number: string) {
 export type MedicineAlternative = CatalogProduct & {
   matchTier?: 'exact' | 'same_strength' | 'same_form' | 'formula_only';
   matchLabel?: string;
+};
+
+export type ScanMatchStatus =
+  | 'exact'
+  | 'possible'
+  | 'unidentified'
+  | 'pending_review'
+  | 'failed';
+
+export type ExtractedMedicineFields = {
+  name: string;
+  brand: string;
+  genericName: string;
+  strength: string;
+  dosageForm: string;
+  manufacturer: string;
+  packSize: string;
 };
 
 export type ScanIdentifyResult = {
@@ -1235,7 +1473,8 @@ export async function loadMedicineAlternatives(
   ) as Promise<ScanIdentifyResult>;
 }
 
-function resolveMediaUrl(pathOrUrl: string): string {
+export function resolveMediaUrl(pathOrUrl?: string | null): string {
+  if (!pathOrUrl) return '';
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   const base = API_BASE.replace(/\/+$/, '');
   const path = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
@@ -1266,6 +1505,8 @@ export function toProduct(raw: CatalogProduct, index = 0): Product {
     expiry: raw.expiry,
     expired: raw.expired,
     rxRequired: raw.rxRequired,
+    rating: typeof raw.rating === 'number' ? raw.rating : 0,
+    reviewCount: typeof raw.reviewCount === 'number' ? raw.reviewCount : 0,
     cardTone: TONES[index % TONES.length],
     bottleTone: BOTTLES[index % BOTTLES.length],
     // Prefer API media when present; keep bundled SKU photo as onError fallback only.
@@ -1382,6 +1623,15 @@ export async function placeCustomerOrder(input: {
 }
 
 export type OrderTrackingPayload = {
+  marketplace?: {
+    checkoutGroupId: string;
+    combinedTotal: number;
+    progress?: { status: string; total: number; delivered: number; cancelled: number; needsAttention: number };
+    subOrders: Array<{
+      orderNumber: string; storeId: string; storeName: string;
+      status: string; paymentStatus: string; total: number;
+    }>;
+  } | null;
   orderNumber: string;
   status: string;
   deliveryType: string;
@@ -1393,11 +1643,6 @@ export type OrderTrackingPayload = {
   assignmentStatus?: 'assigned' | 'unassigned';
   activities?: Array<{ id: string; label: string; detail: string; at: string }>;
   rider: {
-    id: string;
-    name: string;
-    phone: string;
-    vehicle: string;
-    profilePhoto?: string | null;
     latitude: number | null;
     longitude: number | null;
     recordedAt: string | null;
@@ -1411,6 +1656,12 @@ export type OrderTrackingPayload = {
     address: string;
     latitude: number | null;
     longitude: number | null;
+  };
+  /** Real checkout destination coords only — never invent when unavailable. */
+  destination?: {
+    latitude: number | null;
+    longitude: number | null;
+    available: boolean;
   };
 };
 
@@ -1447,6 +1698,95 @@ export async function loadCompanies(storeId?: string): Promise<{ id: string; nam
   };
   if (payload.items?.length) return payload.items;
   return (payload.companies || []).map((name) => ({ id: name, name }));
+}
+
+export type ScanHistoryItem = {
+  id: string;
+  method: string;
+  barcode: string | null;
+  queryText: string;
+  status: ScanMatchStatus | string;
+  matchLabel: string;
+  storeId: string | null;
+  createdAt: string;
+  product: {
+    id: string;
+    name: string;
+    brand: string;
+    genericName: string;
+    strength: string;
+    unitLabel: string;
+    imageUrl: string;
+    available: boolean;
+  } | null;
+  pendingMedicine: { id: string; status: string; nameHint: string; barcode: string | null } | null;
+};
+
+export async function loadScanHistory(page = 1, limit = 20) {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  return request(`/scan-history/mine?${params}`) as Promise<{
+    page: number;
+    limit: number;
+    total: number;
+    items: ScanHistoryItem[];
+  }>;
+}
+
+export async function deleteScanHistoryItem(id: string) {
+  await request(`/scan-history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function deleteAllScanHistory() {
+  return request('/scan-history/mine', { method: 'DELETE' }) as Promise<{ deleted: number }>;
+}
+
+/** Live barcode scan with match classification + history when authenticated. */
+export async function scanBarcodeCode(code: string, storeId?: string): Promise<ScanIdentifyResult> {
+  return request('/catalog/scan/barcode', {
+    method: 'POST',
+    body: JSON.stringify({ code, storeId }),
+  }) as Promise<ScanIdentifyResult>;
+}
+
+export async function submitMedicineInfoReport(input: {
+  category: string;
+  description: string;
+  productId?: string;
+  medicineId?: string;
+  pendingMedicineId?: string;
+  scanHistoryId?: string;
+}) {
+  return request('/medicine-reports', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }) as Promise<{ report: { id: string; status: string } }>;
+}
+
+export async function loadMyMedicineInfoReports() {
+  return request('/medicine-reports/mine') as Promise<{
+    items: Array<{ id: string; status: string; category: string; description: string; createdAt: string }>;
+  }>;
+}
+
+export async function submitScannerAssistance(input: {
+  question: string;
+  context?: string;
+  storeId?: string;
+  productId?: string;
+  medicineId?: string;
+  pendingMedicineId?: string;
+  scanHistoryId?: string;
+}) {
+  return request('/scanner-assistance', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }) as Promise<{ request: { id: string; status: string }; threadId: string }>;
+}
+
+export async function loadMyScannerAssistance() {
+  return request('/scanner-assistance/mine') as Promise<{
+    items: Array<{ id: string; status: string; question: string; createdAt: string }>;
+  }>;
 }
 
 /** Lookup medicine by barcode, QR payload, or SKU. */
@@ -1619,9 +1959,10 @@ export async function placeCheckout(input: {
   recipientPhone?: string;
   addressLine?: string;
 }) {
+  const address = normalizeCheckoutAddressCoords(input.address);
   return request('/orders/checkout', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, address }),
   }) as Promise<{
     checkoutGroupId: string;
     combinedTotal: number;
@@ -1652,24 +1993,6 @@ export async function placeCheckout(input: {
     }[];
   }>;
 }
-
-
-export type ScanMatchStatus =
-  | 'exact'
-  | 'possible'
-  | 'unidentified'
-  | 'pending_review'
-  | 'failed';
-
-export type ExtractedMedicineFields = {
-  name: string;
-  brand: string;
-  genericName: string;
-  strength: string;
-  dosageForm: string;
-  manufacturer: string;
-  packSize: string;
-};
 
 export type MedicineSafetyBundle = {
   allergy: {
@@ -1705,28 +2028,6 @@ export type MedicineSafetyBundle = {
   disclaimer: string;
 };
 
-export type ScanHistoryItem = {
-  id: string;
-  method: string;
-  barcode: string | null;
-  queryText: string;
-  status: ScanMatchStatus | string;
-  matchLabel: string;
-  storeId: string | null;
-  createdAt: string;
-  product: {
-    id: string;
-    name: string;
-    brand: string;
-    genericName: string;
-    strength: string;
-    unitLabel: string;
-    imageUrl: string;
-    available: boolean;
-  } | null;
-  pendingMedicine: { id: string; status: string; nameHint: string; barcode: string | null } | null;
-};
-
 export type CustomerAllergyItem = {
   id: string;
   enteredName: string;
@@ -1748,76 +2049,6 @@ export type CustomerMedicationItem = {
   active: boolean;
   createdAt: string;
 };
-
-export async function loadScanHistory(page = 1, limit = 20) {
-  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
-  return request(`/scan-history/mine?${params}`) as Promise<{
-    page: number;
-    limit: number;
-    total: number;
-    items: ScanHistoryItem[];
-  }>;
-}
-
-export async function deleteScanHistoryItem(id: string) {
-  await request(`/scan-history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-}
-
-export async function deleteAllScanHistory() {
-  return request('/scan-history/mine', { method: 'DELETE' }) as Promise<{ deleted: number }>;
-}
-
-/** Live barcode scan with match classification + history when authenticated. */
-
-export async function scanBarcodeCode(code: string, storeId?: string): Promise<ScanIdentifyResult> {
-  return request('/catalog/scan/barcode', {
-    method: 'POST',
-    body: JSON.stringify({ code, storeId }),
-  }) as Promise<ScanIdentifyResult>;
-}
-
-export async function submitMedicineInfoReport(input: {
-  category: string;
-  description: string;
-  productId?: string;
-  medicineId?: string;
-  pendingMedicineId?: string;
-  scanHistoryId?: string;
-}) {
-  return request('/medicine-reports', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }) as Promise<{ report: { id: string; status: string } }>;
-}
-
-export async function loadMyMedicineInfoReports() {
-  return request('/medicine-reports/mine') as Promise<{
-    items: Array<{ id: string; status: string; category: string; description: string; createdAt: string }>;
-  }>;
-}
-
-export async function submitScannerAssistance(input: {
-  question: string;
-  context?: string;
-  storeId?: string;
-  productId?: string;
-  medicineId?: string;
-  pendingMedicineId?: string;
-  scanHistoryId?: string;
-}) {
-  return request('/scanner-assistance', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }) as Promise<{ request: { id: string; status: string }; threadId: string }>;
-}
-
-export async function loadMyScannerAssistance() {
-  return request('/scanner-assistance/mine') as Promise<{
-    items: Array<{ id: string; status: string; question: string; createdAt: string }>;
-  }>;
-}
-
-/** Lookup medicine by barcode, QR payload, or SKU. */
 
 export async function loadCustomerAllergies() {
   return request('/safety/allergies') as Promise<{
@@ -1898,6 +2129,37 @@ export async function loadMedicineMonograph(medicineId: string) {
     verificationStatus: string;
     message: string;
     monograph: Record<string, unknown> | null;
+  }>;
+}
+
+export async function loadNotificationPreferences() {
+  return request('/notifications/preferences') as Promise<{
+    preferredLanguage: 'en' | 'ur';
+    preferences: {
+      scannerAssistance?: boolean;
+      scannerReports?: boolean;
+      scannerReviews?: boolean;
+      prescriptions?: boolean;
+    };
+    push: { customerFcmConfigured: boolean; note: string };
+  }>;
+}
+
+export async function updateNotificationPreferences(input: {
+  preferredLanguage?: 'en' | 'ur';
+  preferences?: {
+    scannerAssistance?: boolean;
+    scannerReports?: boolean;
+    scannerReviews?: boolean;
+    prescriptions?: boolean;
+  };
+}) {
+  return request('/notifications/preferences', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  }) as Promise<{
+    preferredLanguage: string;
+    preferences: Record<string, unknown>;
   }>;
 }
 
