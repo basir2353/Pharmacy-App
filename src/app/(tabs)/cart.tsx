@@ -1,5 +1,4 @@
 ﻿import { router } from '@/navigation/router';
-import Ionicons from 'react-native-vector-icons/Ionicons';
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useState } from 'react';
 import {

@@ -146,9 +146,6 @@ export type ProfileUser = {
   gender?: string;
   allergies?: string;
   role: string;
-  dateOfBirth?: string;
-  gender?: string;
-  allergies?: string;
   profilePhoto?: string | null;
 };
 
