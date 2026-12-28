@@ -37,6 +37,7 @@ let unsubscribeTokenRefresh: (() => void) | null = null;
 let unsubscribeForegroundMessage: (() => void) | null = null;
 let unsubscribeOpenedApp: (() => void) | null = null;
 let lastRegisteredToken = '';
+let pushInboxRefreshListener: (() => void) | null = null;
 let backgroundHandlersRegistered = false;
 let notifeeHandlersWired = false;
 
@@ -220,6 +221,11 @@ async function displayFromRemoteMessage(remoteMessage: RemoteMessage) {
     body: String(body),
     data: remoteDataAsRecord(remoteMessage.data),
   });
+  pushInboxRefreshListener?.();
+}
+
+export function setPushInboxRefreshListener(listener: (() => void) | null) {
+  pushInboxRefreshListener = listener;
 }
 
 async function persistToken(token: string) {
@@ -268,7 +274,6 @@ export async function registerPushTokenWithBackend(): Promise<{
     unsubscribeForegroundMessage?.();
     unsubscribeForegroundMessage = onMessage(messaging, async (remoteMessage: RemoteMessage) => {
       await displayFromRemoteMessage(remoteMessage);
-      inboxRefreshListener?.();
     });
 
     unsubscribeOpenedApp?.();
@@ -290,6 +295,10 @@ export async function registerPushTokenWithBackend(): Promise<{
     fcmUnavailableReason = reason;
     return { registered: false, reason };
   }
+}
+
+export async function refreshCustomerPushToken() {
+  return registerPushTokenWithBackend();
 }
 
 export async function unregisterPushTokenOnLogout() {
@@ -399,18 +408,8 @@ export function resetCustomerPushBootstrapFlag() {
   bootstrapped = false;
 }
 
-let inboxRefreshListener: (() => void) | null = null;
-
-export function setPushInboxRefreshListener(listener: (() => void) | null) {
-  inboxRefreshListener = listener;
-}
-
 export async function startCustomerPushSession() {
   await bootstrapCustomerPush();
-}
-
-export async function refreshCustomerPushToken() {
-  return registerPushTokenWithBackend();
 }
 
 export async function stopCustomerPushSession() {

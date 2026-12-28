@@ -227,7 +227,7 @@ export default function MedicineSafetyScreen() {
                         text: 'Remove',
                         style: 'destructive',
                         onPress: () =>
-                          void deleteCustomerAllergy(item.id)
+                          void deleteCustomerAllergy(item.id, familyMemberId)
                             .then(refresh)
                             .catch((err: unknown) =>
                               Alert.alert(

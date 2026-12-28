@@ -17,7 +17,7 @@ export default function AppAlert() {
   useEffect(() => {
     const original = Alert.alert
     Alert.alert = (title, message, buttons, options) => {
-      setQueue((q) => [...q, { title, message, buttons: buttons?.length ? buttons : [{ text: 'OK' }], options }])
+      setQueue((q) => [...q, { title: title ?? '', message: message ?? '', buttons: buttons?.length ? buttons : [{ text: 'OK' }], options }])
     }
     return () => { Alert.alert = original }
   }, [])

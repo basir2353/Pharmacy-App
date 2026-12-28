@@ -26,6 +26,7 @@ const ROWS: { key: keyof NotificationPreferences; label: string; hint: string }[
   { key: 'subscriptions', label: 'Subscriptions and refills', hint: 'Approval, rejection, and refill requests' },
   { key: 'store', label: 'Pharmacy updates', hint: 'Store hours and availability for active orders' },
   { key: 'account', label: 'Account and security', hint: 'Password and sign-in changes' },
+  { key: 'promotions', label: 'Offers and promotions', hint: 'Store offers and pharmacy promotions' },
 ];
 
 export default function NotificationSettingsScreen() {

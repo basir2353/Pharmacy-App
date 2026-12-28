@@ -142,6 +142,9 @@ export type ProfileUser = {
   email: string;
   phone: string;
   city: string;
+  dateOfBirth?: string;
+  gender?: string;
+  allergies?: string;
   role: string;
   dateOfBirth?: string;
   gender?: string;
@@ -1066,6 +1069,7 @@ export type NotificationPreferences = {
   subscriptions: boolean;
   store: boolean;
   account: boolean;
+  promotions?: boolean;
 };
 
 export async function saveNotificationPreferences(preferences: Partial<NotificationPreferences>) {
@@ -2105,6 +2109,15 @@ export type CustomerMedicationItem = {
   lastTakenAt: string | null;
   daysRemaining: number;
   lowStock: boolean;
+  dosage?: string;
+  instructions?: string;
+  purpose?: string;
+  expiryDate?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  prescriber?: string;
+  notes?: string;
+  familyMemberId?: string | null;
   createdAt: string;
 };
 
@@ -2144,8 +2157,9 @@ export async function updateCustomerAllergy(
   }) as Promise<{ item: CustomerAllergyItem }>;
 }
 
-export async function deleteCustomerAllergy(id: string) {
-  await request(`/safety/allergies/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteCustomerAllergy(id: string, familyMemberId?: string) {
+  const suffix = familyMemberId ? `?familyMemberId=${encodeURIComponent(familyMemberId)}` : '';
+  await request(`/safety/allergies/${encodeURIComponent(id)}${suffix}`, { method: 'DELETE' });
 }
 
 export async function loadCustomerMedications(familyMemberId?: string) {
@@ -2161,6 +2175,14 @@ export async function createCustomerMedication(input: {
   remainingQuantity?: number;
   dailyUsage?: number;
   quantityUnit?: string;
+  dosage?: string;
+  instructions?: string;
+  purpose?: string;
+  expiryDate?: string;
+  startDate?: string;
+  endDate?: string;
+  prescriber?: string;
+  notes?: string;
   lowStockThreshold?: number;
   familyMemberId?: string;
 }) {
@@ -2170,10 +2192,17 @@ export async function createCustomerMedication(input: {
   }) as Promise<{ item: CustomerMedicationItem }>;
 }
 
-export async function takeCustomerMedication(id: string, quantity?: number) {
+export async function takeCustomerMedication(
+  id: string,
+  quantity?: number,
+  familyMemberId?: string,
+) {
   return request(`/safety/medications/${encodeURIComponent(id)}/take`, {
     method: 'POST',
-    body: JSON.stringify(quantity === undefined ? {} : { quantity }),
+    body: JSON.stringify({
+      ...(quantity === undefined ? {} : { quantity }),
+      ...(familyMemberId ? { familyMemberId } : {}),
+    }),
   }) as Promise<{ item: CustomerMedicationItem }>;
 }
 
@@ -2183,6 +2212,7 @@ export async function deleteCustomerMedication(id: string, familyMemberId?: stri
 }
 
 export async function checkMedicineSafety(input: {
+  familyMemberId?: string;
   medicineId?: string;
   productId?: string;
   genericName?: string;
@@ -2190,7 +2220,6 @@ export async function checkMedicineSafety(input: {
   name?: string;
   brand?: string;
   medicationIds?: string[];
-  familyMemberId?: string;
 }) {
   return request('/safety/check', {
     method: 'POST',

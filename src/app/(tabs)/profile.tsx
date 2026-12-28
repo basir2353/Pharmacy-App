@@ -14,6 +14,7 @@ const MENU_SECTIONS = [
     items: [
       { label: 'My orders', icon: 'receipt-outline' as const, href: '/orders' },
       { label: 'Account settings', icon: 'settings-outline' as const, href: '/account-settings' },
+      { label: 'Edit profile', icon: 'person-circle-outline' as const, href: '/edit-profile' },
       { label: 'My reviews', icon: 'star-outline' as const, href: '/reviews' },
     ],
   },
