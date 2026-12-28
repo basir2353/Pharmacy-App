@@ -6,17 +6,24 @@ import { ActivityIndicator, StatusBar, StyleSheet, Text, View } from 'react-nati
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import AppAlert from '@/components/AppAlert';
+import { NotificationBannerHost } from '@/components/NotificationBannerHost';
+import { HeraAlertHost } from '@/context/HeraAlert';
+import { ToastProvider } from '@/context/ToastContext';
+
 import AiScreen from '@/app/(tabs)/ai';
 import CartScreen from '@/app/(tabs)/cart';
 import HomeScreen from '@/app/(tabs)/index';
 import ProfileScreen from '@/app/(tabs)/profile';
 import AccountSettingsScreen from '@/app/account-settings';
+import EditProfileScreen from '@/app/edit-profile';
 import AddressMapScreen from '@/app/address-map';
 import AddressesScreen from '@/app/addresses';
 import ForgotPasswordScreen from '@/app/auth';
 import CheckoutScreen from '@/app/checkout';
 import FavoritesScreen from '@/app/favorites';
 import NotificationsScreen from '@/app/notifications';
+import NotificationSettingsScreen from '@/app/notification-settings';
 import OnboardingScreen from '@/app/onboarding';
 import OrderSuccessScreen from '@/app/order-success';
 import OrderChatScreen from '@/app/order-chat';
@@ -29,10 +36,15 @@ import PrescriptionsScreen from '@/app/prescriptions';
 import ProductScreen from '@/app/product/[id]';
 import ReceiptScreen from '@/app/receipt';
 import RemindersScreen from '@/app/reminders';
+import SubscriptionsScreen from '@/app/subscriptions';
+import SubscriptionFormScreen from '@/app/subscription-form';
+import SubscriptionDetailScreen from '@/app/subscription-detail';
 import ReorderScreen from '@/app/reorder';
 import ScanScreen from '@/app/scan';
 import ScanHistoryScreen from '@/app/scan-history';
 import MedicineSafetyScreen from '@/app/medicine-safety';
+import MedicineCabinetScreen from '@/app/medicine-cabinet';
+import FamilyScreen from '@/app/family';
 import SearchScreen from '@/app/search';
 import SignInScreen from '@/app/sign-in';
 import SignUpScreen from '@/app/sign-up';
@@ -223,8 +235,14 @@ function MainNavigator() {
         options={{ animation: 'slide_from_right', animationDuration: 340 }}
       />
       <Stack.Screen name="Reminders" component={RemindersScreen} />
+      <Stack.Screen name="MedicineCabinet" component={MedicineCabinetScreen} />
+      <Stack.Screen name="Family" component={FamilyScreen} />
+      <Stack.Screen name="Subscriptions" component={SubscriptionsScreen} />
+      <Stack.Screen name="SubscriptionForm" component={SubscriptionFormScreen} />
+      <Stack.Screen name="SubscriptionDetail" component={SubscriptionDetailScreen} />
       <Stack.Screen name="Prescriptions" component={PrescriptionsScreen} />
       <Stack.Screen name="Notifications" component={NotificationsScreen} />
+      <Stack.Screen name="NotificationSettings" component={NotificationSettingsScreen} />
       <Stack.Screen name="Orders" component={OrdersScreen} />
       <Stack.Screen name="Favorites" component={FavoritesScreen} />
       <Stack.Screen name="Reorder" component={ReorderScreen} />
@@ -239,6 +257,7 @@ function MainNavigator() {
       />
       <Stack.Screen name="AddressMap" component={AddressMapScreen} />
       <Stack.Screen name="AccountSettings" component={AccountSettingsScreen} />
+      <Stack.Screen name="EditProfile" component={EditProfileScreen} />
       <Stack.Screen name="Receipt" component={ReceiptScreen} />
     </Stack.Navigator>
     </>
@@ -296,15 +315,20 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <AppProvider>
-          <StatusBar barStyle="dark-content" />
-          <View style={{ flex: 1 }}>
-            <MedicalBackground />
-            <View style={{ flex: 1, zIndex: 1 }} pointerEvents="box-none" collapsable={false}>
-              <RootNavigation />
+        <ToastProvider>
+          <AppProvider>
+            <StatusBar barStyle="dark-content" />
+            <View style={{ flex: 1 }}>
+              <MedicalBackground />
+              <View style={{ flex: 1, zIndex: 1 }} pointerEvents="box-none" collapsable={false}>
+                <RootNavigation />
+              </View>
+              <NotificationBannerHost />
             </View>
-          </View>
-        </AppProvider>
+            <HeraAlertHost />
+            <AppAlert />
+          </AppProvider>
+        </ToastProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

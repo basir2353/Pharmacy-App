@@ -72,7 +72,11 @@ function parse(path: string): Target {
   }
   if (clean === '/scan') return { kind: 'stack', name: 'Scan' };
   if (clean === '/scan-history') return { kind: 'stack', name: 'ScanHistory' };
-  if (clean === '/medicine-safety') return { kind: 'stack', name: 'MedicineSafety' };
+  if (clean === '/medicine-safety') {
+    const familyMemberId = query.get('familyMemberId') || undefined;
+    const familyMemberName = query.get('familyMemberName') || undefined;
+    return { kind: 'stack', name: 'MedicineSafety', params: familyMemberId ? { familyMemberId, familyMemberName, isCaregiver: query.get('isCaregiver') === '1', canManageMedications: query.get('canManageMedications') !== '0' } : undefined };
+  }
   if (clean === '/search') return { kind: 'stack', name: 'Search' };
   if (clean === '/checkout') return { kind: 'stack', name: 'Checkout' };
   if (clean === '/order-success') return { kind: 'stack', name: 'OrderSuccess' };
@@ -92,6 +96,19 @@ function parse(path: string): Target {
   if (clean === '/account-settings') {
     return { kind: 'stack', name: 'AccountSettings' };
   }
+  if (clean === '/edit-profile') return { kind: 'stack', name: 'EditProfile' };
+  if (clean === '/notification-settings') return { kind: 'stack', name: 'NotificationSettings' };
+  if (clean === '/medicine-cabinet') return { kind: 'stack', name: 'MedicineCabinet' };
+  if (clean === '/family') return { kind: 'stack', name: 'Family' };
+  if (clean === '/subscriptions') return { kind: 'stack', name: 'Subscriptions' };
+  if (clean === '/subscription-form') {
+    const id = query.get('id') || undefined;
+    return { kind: 'stack', name: 'SubscriptionForm', params: id ? { id } : undefined };
+  }
+  if (clean === '/subscription-detail') {
+    const id = query.get('id') || '';
+    return { kind: 'stack', name: 'SubscriptionDetail', params: { id } };
+  }
   if (clean === '/order-chat') {
     const orderNumber = query.get('orderNumber') || '';
     return { kind: 'stack', name: 'OrderChat', params: { orderNumber } };
@@ -105,7 +122,11 @@ function parse(path: string): Target {
       params: { storeId: decodeURIComponent(storeDetail[1]) },
     };
   }
-  if (clean === '/reminders') return { kind: 'stack', name: 'Reminders' };
+  if (clean === '/reminders') {
+    const familyMemberId = query.get('familyMemberId') || undefined;
+    const familyMemberName = query.get('familyMemberName') || undefined;
+    return { kind: 'stack', name: 'Reminders', params: familyMemberId ? { familyMemberId, familyMemberName, isCaregiver: query.get('isCaregiver') === '1' } : undefined };
+  }
   if (clean === '/addresses/map' || clean.startsWith('/addresses/map/')) {
     const latitude = query.get('latitude');
     const longitude = query.get('longitude');
@@ -142,7 +163,11 @@ function parse(path: string): Target {
       },
     };
   }
-  if (clean === '/prescriptions') return { kind: 'stack', name: 'Prescriptions' };
+  if (clean === '/prescriptions') {
+    const familyMemberId = query.get('familyMemberId') || undefined;
+    const familyMemberName = query.get('familyMemberName') || undefined;
+    return { kind: 'stack', name: 'Prescriptions', params: familyMemberId ? { familyMemberId, familyMemberName, isCaregiver: query.get('isCaregiver') === '1' } : undefined };
+  }
   if (clean === '/notifications') return { kind: 'stack', name: 'Notifications' };
   if (clean === '/orders') return { kind: 'stack', name: 'Orders' };
   if (clean === '/favorites') return { kind: 'stack', name: 'Favorites' };

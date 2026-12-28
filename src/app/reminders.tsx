@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRoute, type RouteProp } from '@react-navigation/native';
 
 import { ScreenHeader } from '@/components/ScreenHeader';
 import {
@@ -27,6 +28,7 @@ import {
 } from '@/lib/api';
 import { colors, radii, shadows, spacing } from '@/theme';
 import type { Reminder } from '@/types';
+import type { RootStackParamList } from '@/navigation/types';
 
 const INTERVAL_OPTIONS = [
   { label: '7 days', days: 7 },
@@ -37,6 +39,9 @@ const INTERVAL_OPTIONS = [
 
 export default function RemindersScreen() {
   const insets = useSafeAreaInsets();
+  const route = useRoute<RouteProp<RootStackParamList, 'Reminders'>>();
+  const familyMemberId = route.params?.familyMemberId;
+  const familyMemberName = route.params?.familyMemberName;
   const [items, setItems] = useState<Reminder[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
@@ -52,7 +57,7 @@ export default function RemindersScreen() {
 
   const refresh = () => {
     setStatus('loading');
-    void loadReminders()
+    void loadReminders(familyMemberId)
       .then((next) => {
         setItems(next);
         setStatus('ready');
@@ -70,15 +75,16 @@ export default function RemindersScreen() {
       .then((prefs) => setReorderRemindersEnabled(prefs.reorderRemindersEnabled))
       .catch(() => setReorderRemindersEnabled(true))
       .finally(() => setPrefsLoading(false));
-  }, []);
+  }, [familyMemberId]);
 
   const doseItems = items.filter((item) => (item.kind || 'dose') !== 'reorder');
   const reorderItems = items.filter((item) => item.kind === 'reorder');
 
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
-      <ScreenHeader title="Reminders" />
+      <ScreenHeader title={familyMemberName ? `${familyMemberName}'s reminders` : 'Reminders'} />
       <ScrollView contentContainerStyle={styles.content}>
+        {!familyMemberId ? <>
         <View style={[styles.form, shadows.soft]}>
           <Text style={styles.formTitle}>Reorder reminder notifications</Text>
           <View style={styles.prefRow}>
@@ -151,6 +157,7 @@ export default function RemindersScreen() {
             <Text style={styles.saveText}>Add reorder reminder</Text>
           </Pressable>
         </View>
+        </> : null}
 
         <View style={[styles.form, shadows.soft]}>
           <Text style={styles.formTitle}>{editingId ? 'Edit dose reminder' : 'New dose reminder'}</Text>
@@ -186,7 +193,7 @@ export default function RemindersScreen() {
               };
               const action = editingId
                 ? updateReminder(editingId, payload)
-                : createReminder(payload);
+                : createReminder({ ...payload, familyMemberId });
               void action
                 .then(() => {
                   setMedicine('');

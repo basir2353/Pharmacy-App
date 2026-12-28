@@ -1,6 +1,6 @@
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { router } from '@/navigation/router';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useRoute, type RouteProp } from '@react-navigation/native';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { launchImageLibrary } from 'react-native-image-picker';
@@ -11,6 +11,7 @@ import { useApp } from '@/context/AppContext';
 import { loadAuthenticatedDataUri, loadPrescriptions, replacePrescriptionImage } from '@/lib/api';
 import type { Prescription } from '@/types';
 import { colors, radii, shadows, spacing } from '@/theme';
+import type { RootStackParamList } from '@/navigation/types';
 
 function statusLabel(status: string) {
   if (status === 'pending') return 'Pending review';
@@ -48,6 +49,10 @@ function PrescriptionImage({ path }: { path: string }) {
 
 export default function PrescriptionsScreen() {
   const insets = useSafeAreaInsets();
+  const route = useRoute<RouteProp<RootStackParamList, 'Prescriptions'>>();
+  const familyMemberId = route.params?.familyMemberId;
+  const familyMemberName = route.params?.familyMemberName;
+  const isCaregiver = Boolean(route.params?.isCaregiver);
   const { setPrescriptionNumber } = useApp();
   const [items, setItems] = useState<Prescription[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -56,18 +61,20 @@ export default function PrescriptionsScreen() {
 
   const refresh = useCallback(() => {
     setStatus('loading');
-    void loadPrescriptions()
+    void loadPrescriptions(familyMemberId)
       .then((next) => {
         setItems(next);
         setStatus('ready');
-        const verified = next.find((item) => item.status === 'approved');
-        setPrescriptionNumber(verified?.number ?? null);
+        if (!familyMemberId) {
+          const verified = next.find((item) => item.status === 'approved');
+          setPrescriptionNumber(verified?.number ?? null);
+        }
       })
       .catch((err: unknown) => {
         setStatus('error');
         setError(err instanceof Error ? err.message : 'Could not load prescriptions');
       });
-  }, [setPrescriptionNumber]);
+  }, [familyMemberId, setPrescriptionNumber]);
 
   useFocusEffect(
     useCallback(() => {
@@ -77,7 +84,7 @@ export default function PrescriptionsScreen() {
 
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom + 16 }]}>
-      <ScreenHeader title="Prescription history" />
+      <ScreenHeader title={familyMemberName ? `${familyMemberName}'s prescriptions` : 'Prescription history'} />
       <ScrollView contentContainerStyle={styles.content}>
         <Pressable style={[styles.talkBtn, shadows.soft]} onPress={() => router.push('/pharmacist-chat')}>
           <Ionicons name="chatbubbles-outline" size={18} color={colors.accentDark} />
@@ -124,7 +131,7 @@ export default function PrescriptionsScreen() {
                     .join('\n')
                 : 'Not verified yet'}
             </Text>
-            {item.status === 'needs_clearer_photo' || item.imageReadable === false ? (
+            {!isCaregiver && (item.status === 'needs_clearer_photo' || item.imageReadable === false) ? (
               <Pressable
                 style={styles.replaceBtn}
                 disabled={busyId === item.number}

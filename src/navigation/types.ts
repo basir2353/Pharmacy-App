@@ -17,7 +17,7 @@ export type RootStackParamList = {
   Tabs: { screen?: keyof TabParamList } | undefined;
   Scan: undefined;
   ScanHistory: undefined;
-  MedicineSafety: undefined;
+  MedicineSafety: { familyMemberId?: string; familyMemberName?: string; isCaregiver?: boolean; canManageMedications?: boolean } | undefined;
   Search: undefined;
   Product: { id: string };
   Checkout: undefined;
@@ -26,7 +26,7 @@ export type RootStackParamList = {
   OrderChat: { orderNumber: string };
   Pharmacies: undefined;
   StoreDetail: { storeId: string };
-  Reminders: undefined;
+  Reminders: { familyMemberId?: string; familyMemberName?: string; isCaregiver?: boolean } | undefined;
   Addresses:
     | {
         fromMap?: string;
@@ -44,7 +44,7 @@ export type RootStackParamList = {
       }
     | undefined;
   AddressMap: { latitude?: number; longitude?: number } | undefined;
-  Prescriptions: undefined;
+  Prescriptions: { familyMemberId?: string; familyMemberName?: string; isCaregiver?: boolean } | undefined;
   Notifications: undefined;
   Orders: undefined;
   Favorites: undefined;
@@ -65,6 +65,13 @@ export type RootStackParamList = {
   };
   PharmacistChat: { storeId?: string; storeName?: string } | undefined;
   AccountSettings: undefined;
+  EditProfile: undefined;
+  NotificationSettings: undefined;
+  MedicineCabinet: undefined;
+  Family: undefined;
+  Subscriptions: undefined;
+  SubscriptionForm: { id?: string; subscriptionId?: string } | undefined;
+  SubscriptionDetail: { id: string; subscriptionId?: string };
   Receipt: { orderId: string };
   SignIn: undefined;
   SignUp: undefined;

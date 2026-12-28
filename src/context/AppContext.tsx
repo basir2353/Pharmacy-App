@@ -32,6 +32,7 @@ import {
   loadStores,
   loadSystemCurrency,
   loginCustomer,
+  updateCustomerProfile,
   persistCustomerSession,
   placeCheckout,
   planCheckout,
@@ -118,6 +119,7 @@ type AppContextValue = {
   ) => Promise<{ status: 'session' } | { status: 'verify'; email: string }>;
   completeEmailVerification: (session: AuthSession) => Promise<void>;
   signOut: () => Promise<void>;
+  updateProfile: (input: { name: string; email: string; phone: string; city: string; dateOfBirth: string; gender: string; allergies: string }) => Promise<void>;
   products: Product[];
   stores: Pharmacy[];
   selectedStoreId: string | null;
@@ -548,6 +550,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setNearbyStores([]);
     setNearbyMessage(null);
   }, [user?.id]);
+
+  const updateProfile = useCallback(async (input: {
+    name: string;
+    email: string;
+    phone: string;
+    city: string;
+    dateOfBirth: string;
+    gender: string;
+    allergies: string;
+  }) => {
+    const updated = await updateCustomerProfile(input);
+    setUser(updated);
+  }, []);
 
   const refreshUnreadNotifications = useCallback(async (knownCount?: number) => {
     if (typeof knownCount === 'number') {
@@ -1509,6 +1524,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       signUp,
       completeEmailVerification,
       signOut,
+      updateProfile,
       products,
       stores,
       selectedStoreId,
@@ -1592,6 +1608,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       signUp,
       completeEmailVerification,
       signOut,
+      updateProfile,
       products,
       stores,
       selectedStoreId,
