@@ -21,9 +21,13 @@ const MENU_SECTIONS = [
     title: 'HEALTH & WELLNESS',
     items: [
       { label: 'Prescriptions', icon: 'document-text-outline' as const, href: '/prescriptions' },
+      { label: 'Family Healthcare', icon: 'people-outline' as const, href: '/family' },
       { label: 'Reminders', icon: 'alarm-outline' as const, href: '/reminders' },
+      { label: 'Subscriptions', icon: 'repeat-outline' as const, href: '/subscriptions' },
+      { label: 'Medicine Cabinet', icon: 'medkit-outline' as const, href: '/medicine-cabinet' },
       { label: 'Favorites', icon: 'heart-outline' as const, href: '/favorites' },
       { label: 'Notifications', icon: 'notifications-outline' as const, href: '/notifications' },
+      { label: 'Notification settings', icon: 'options-outline' as const, href: '/notification-settings' },
       { label: 'Scan history', icon: 'scan-outline' as const, href: '/scan-history' },
       { label: 'Medicine safety', icon: 'shield-checkmark-outline' as const, href: '/medicine-safety' },
     ],

@@ -56,3 +56,4 @@ __MACOSX/
 *.tsbuildinfo
 
 android/app/debug.keystore
+android/local.properties

@@ -794,6 +794,10 @@ export default function ScanScreen() {
                                     ? (scannedProduct as { medicineId?: string }).medicineId
                                     : undefined,
                                 productId: scannedProduct.id,
+                                remainingQuantity: 30,
+                                dailyUsage: 1,
+                                quantityUnit: 'tablets',
+                                lowStockThreshold: 3,
                               })
                                 .then(() => Alert.alert('Saved', 'Added to your medication list.'))
                                 .catch((err: unknown) =>

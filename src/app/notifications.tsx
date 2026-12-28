@@ -7,6 +7,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useApp } from '@/context/AppContext';
 import { loadNotifications, markNotificationsRead } from '@/lib/api';
+import { subscribeInboxSync } from '@/lib/notificationPopup';
+import { openNotificationTarget } from '@/lib/notificationNavigation';
 import type { AppNotification } from '@/types';
 import { colors, radii, shadows, spacing } from '@/theme';
 
@@ -52,47 +54,21 @@ function typeLabel(type: string) {
     return 'Pharmacist assistance';
   }
   if (type === 'product_review_status') return 'Review update';
+  if (type.startsWith('subscription_refill')) return 'Subscription refill';
+  if (type.startsWith('prescription') || type === 'pharmacist_message') return 'Prescription';
+  if (type === 'payment' || type === 'refund') return 'Payment';
+  if (type === 'low_stock' || type === 'stock' || type === 'cabinet') return 'Medicine cabinet';
+  if (type === 'reminder') return 'Medicine reminder';
+  if (type.startsWith('caregiver') || type.startsWith('family')) return 'Family';
+  if (type === 'scan_safety') return 'Safety alert';
+  if (type === 'store') return 'Pharmacy';
+  if (type === 'security' || type === 'account') return 'Account';
+  if (type === 'message') return 'Message';
   return type || 'Notice';
 }
 
 function openNotification(item: AppNotification) {
-  const data = item.data || {};
-  const orderNumber = typeof data.orderNumber === 'string' ? data.orderNumber : '';
-
-  if (item.type === 'delivery_otp' || data.kind === 'delivery_otp') {
-    if (orderNumber) {
-      router.push(`/track-order?orderNumber=${encodeURIComponent(orderNumber)}`);
-      return;
-    }
-    router.push('/orders');
-    return;
-  }
-
-  if (item.type === 'reorder') {
-    if (orderNumber) {
-      router.push(`/reorder/${encodeURIComponent(orderNumber)}`);
-    } else if (typeof data.productId === 'string' && data.productId) {
-      router.push(`/product/${data.productId}`);
-    } else {
-      router.push('/reminders');
-    }
-    return;
-  }
-
-  if (orderNumber) {
-    router.push(`/track-order?orderNumber=${encodeURIComponent(orderNumber)}`);
-    return;
-  }
-  if (item.type === 'product_review_status') {
-    router.push('/reviews');
-    return;
-  }
-  if (typeof data.prescriptionNumber === 'string') router.push('/prescriptions');
-  else if (typeof data.productId === 'string') router.push(`/product/${data.productId}`);
-  else if (item.type === 'scanner_assistance_status' || item.type === 'scanner_assistance_update') {
-    router.push('/pharmacist-chat');
-  } else if (item.type.startsWith('scanner_')) router.push('/scan-history');
-  else if (item.type === 'refill') router.push('/reminders');
+  openNotificationTarget(item);
 }
 
 const QUICK_LINKS: Array<{ label: string; path: string }> = [
@@ -100,6 +76,8 @@ const QUICK_LINKS: Array<{ label: string; path: string }> = [
   { label: 'Prescriptions', path: '/prescriptions' },
   { label: 'Reminders', path: '/reminders' },
   { label: 'Scan history', path: '/scan-history' },
+  { label: 'Family', path: '/family' },
+  { label: 'Cabinet', path: '/medicine-cabinet' },
 ];
 
 export default function NotificationsScreen() {
@@ -133,6 +111,8 @@ export default function NotificationsScreen() {
     }, [refresh]),
   );
 
+  React.useEffect(() => subscribeInboxSync(() => refresh()), [refresh]);
+
   const filtered = useMemo(() => {
     if (filter === 'all') return items;
     return items.filter((item) => activityBucket(item) === filter);
@@ -163,6 +143,9 @@ export default function NotificationsScreen() {
         }
       />
       <ScrollView contentContainerStyle={styles.content}>
+        <Pressable onPress={() => router.push('/notification-settings')} style={styles.settingsLink}>
+          <Text style={styles.mark}>Notification settings</Text>
+        </Pressable>
         <Text style={styles.hubIntro}>
           Orders, prescriptions, reminders and medicine updates from your Hera inbox. Push alerts
           stay off until Customer FCM is configured on the backend.
@@ -298,6 +281,7 @@ const styles = StyleSheet.create({
   filterChipText: { color: colors.textSecondary, fontWeight: '600', fontSize: 12 },
   filterChipTextOn: { color: colors.accentDark },
   mark: { color: colors.accentDark, fontWeight: '700' },
+  settingsLink: { alignSelf: 'flex-end' },
   card: { backgroundColor: colors.surface, borderRadius: radii.xl, padding: spacing.lg, gap: 4 },
   otpCard: { borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface },
   unread: { borderWidth: 1, borderColor: colors.accent },

@@ -268,6 +268,7 @@ export async function registerPushTokenWithBackend(): Promise<{
     unsubscribeForegroundMessage?.();
     unsubscribeForegroundMessage = onMessage(messaging, async (remoteMessage: RemoteMessage) => {
       await displayFromRemoteMessage(remoteMessage);
+      inboxRefreshListener?.();
     });
 
     unsubscribeOpenedApp?.();
@@ -396,4 +397,23 @@ export async function bootstrapCustomerPush() {
 /** Allow re-bootstrap after logout → login in the same JS session. */
 export function resetCustomerPushBootstrapFlag() {
   bootstrapped = false;
+}
+
+let inboxRefreshListener: (() => void) | null = null;
+
+export function setPushInboxRefreshListener(listener: (() => void) | null) {
+  inboxRefreshListener = listener;
+}
+
+export async function startCustomerPushSession() {
+  await bootstrapCustomerPush();
+}
+
+export async function refreshCustomerPushToken() {
+  return registerPushTokenWithBackend();
+}
+
+export async function stopCustomerPushSession() {
+  resetCustomerPushBootstrapFlag();
+  await unregisterPushTokenOnLogout();
 }
