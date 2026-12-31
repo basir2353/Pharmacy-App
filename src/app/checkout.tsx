@@ -16,6 +16,11 @@ import {
 import { isAddressComplete, missingAddressFields } from '@/lib/addressComplete';
 import { loadPublishedTestCards } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
+import {
+  eligibleNearbyStores,
+  hasEligibleNearbyCoverage,
+  resolveDeliveryRadiusKm,
+} from '@/lib/storeDelivery';
 import { colors, radii, shadows, spacing } from '@/theme';
 
 function paymentBadgeLabel(type: string) {
@@ -29,7 +34,9 @@ function paymentBadgeLabel(type: string) {
 export default function CheckoutScreen() {
   const insets = useSafeAreaInsets();
   const {
+    cart,
     cartCount,
+    products,
     total,
     addresses,
     deliveryOptions,
@@ -61,7 +68,9 @@ export default function CheckoutScreen() {
     setPickupName,
     setPickupPhone,
     user,
+    mobileConfig,
   } = useApp();
+  const deliveryRadiusKm = resolveDeliveryRadiusKm(mobileConfig.deliveryRadiusKm);
   const [processing, setProcessing] = useState(false);
   const [orderError, setOrderError] = useState('');
   const [cardholderName, setCardholderName] = useState('');
@@ -95,9 +104,32 @@ export default function CheckoutScreen() {
   const addressReady = !canDeliver || isAddressComplete(address);
   const selectedPayment = paymentMethods.find((method) => method.id === selectedPaymentId);
   const needsCardForm = selectedPayment ? isSimulatedCardPayment(selectedPayment) : false;
+  // Delivery checkout is only allowed after the current address has a fresh
+  // nearby-store coverage result with at least one eligible pharmacy within
+  // the configured platform radius. Missing/invalid distance fails closed.
+  const coverageChecking = nearbyStatus === 'idle' || nearbyStatus === 'loading';
+  const eligibleNearby = useMemo(
+    () =>
+      hasEligibleNearbyCoverage(nearbyStatus, nearbyStores, deliveryRadiusKm)
+        ? eligibleNearbyStores(nearbyStores, deliveryRadiusKm)
+        : [],
+    [nearbyStatus, nearbyStores, deliveryRadiusKm],
+  );
+  const hasDeliveryCoverage =
+    !isPickup &&
+    canDeliver &&
+    addressReady &&
+    hasEligibleNearbyCoverage(nearbyStatus, nearbyStores, deliveryRadiusKm);
   const coverageBlocksCheckout =
-    nearbyStatus === 'loading' ||
-    ((nearbyStatus === 'unavailable' || nearbyStatus === 'error') && !quote);
+    !isPickup && canDeliver && addressReady && !hasDeliveryCoverage;
+  const radiusPattern = String(deliveryRadiusKm).replace('.', '\\.');
+  const coverageBlockMessage = coverageChecking
+    ? 'Checking pharmacy delivery coverage for your selected address. Try again in a moment.'
+    : nearbyStatus === 'error'
+      ? `${nearbyMessage || 'Could not check delivery coverage.'} Delivery is only available from pharmacies within ${deliveryRadiusKm} km of your selected address. Try again or select Store Pickup.`
+      : nearbyMessage && new RegExp(`\\b${radiusPattern}\\s*km\\b`, 'i').test(nearbyMessage)
+        ? `${nearbyMessage} Choose a nearer address or select Store Pickup.`
+        : `${nearbyMessage || 'No pharmacy can deliver to this address.'} Delivery is limited to a ${deliveryRadiusKm} km radius from your selected address; choose a nearer address or select Store Pickup.`;
   const quoteBlocking =
     Boolean(quoteError && !checkoutPlan?.split) ||
     !quote ||
@@ -116,13 +148,24 @@ export default function CheckoutScreen() {
   useEffect(() => {
     if (!isAuthenticated || isPickup || !addressReady) return;
     void refreshNearbyStores().catch(() => undefined);
-  }, [isAuthenticated, isPickup, addressReady, address?.id, address?.line, cartCount, refreshNearbyStores]);
+  }, [
+    isAuthenticated,
+    isPickup,
+    selectedDeliveryId,
+    addressReady,
+    address?.id,
+    address?.line,
+    cart,
+    products,
+    refreshNearbyStores,
+  ]);
 
   useEffect(() => {
-    if (isPickup || nearbyStores.length === 0) return;
-    const stillValid = nearbyStores.some((store) => store.id === selectedStoreId);
+    // Only act on eligible nearby rows that belong to the current address/coverage check.
+    if (isPickup || nearbyStatus !== 'ready' || eligibleNearby.length === 0) return;
+    const stillValid = eligibleNearby.some((store) => store.id === selectedStoreId);
     if (stillValid) return;
-    const preferred = nearbyStores.find((store) => store.canFulfillAll) ?? nearbyStores[0];
+    const preferred = eligibleNearby.find((store) => store.canFulfillAll) ?? eligibleNearby[0];
     if (!preferred) return;
     if (preferred.canFulfillAll) {
       void selectStoreForCheckout(preferred.id).catch(() => undefined);
@@ -130,7 +173,14 @@ export default function CheckoutScreen() {
       // Keep multi-store cart lines; only mark preferred pharmacy for distance/ETA messaging.
       preferCheckoutStoreId(preferred.id);
     }
-  }, [isPickup, nearbyStores, selectedStoreId, selectStoreForCheckout, preferCheckoutStoreId]);
+  }, [
+    isPickup,
+    nearbyStatus,
+    eligibleNearby,
+    selectedStoreId,
+    selectStoreForCheckout,
+    preferCheckoutStoreId,
+  ]);
 
   useEffect(() => {
     if (!needsCardForm) return;
@@ -206,6 +256,10 @@ export default function CheckoutScreen() {
         setOrderError('Enter your name and phone for pickup');
         return;
       }
+    }
+    if (coverageBlocksCheckout) {
+      setOrderError(coverageBlockMessage);
+      return;
     }
     if (quoteBlocking) {
       setOrderError(
@@ -322,17 +376,38 @@ export default function CheckoutScreen() {
         {!isPickup && addressReady && canDeliver ? (
           <>
             <Text style={styles.section}>Nearby pharmacies that can deliver</Text>
-            {nearbyStatus === 'loading' ? <Text style={styles.cardMeta}>Checking coverageÃ¢â‚¬Â¦</Text> : null}
-            {nearbyStatus === 'unavailable' ? (
-              <Text style={styles.warnMeta}>{nearbyMessage || 'No pharmacies deliver to this address.'}</Text>
+            <Text style={styles.cardMeta}>
+              Delivery is limited to pharmacies within {deliveryRadiusKm} km of your selected
+              address. Stores outside this range remain browsable but cannot be selected for
+              delivery or checkout.
+            </Text>
+            {nearbyStatus === 'idle' || nearbyStatus === 'loading' ? <Text style={styles.cardMeta}>Checking coverageÃ¢â‚¬Â¦</Text> : null}
+            {nearbyStatus === 'unavailable' ||
+            (nearbyStatus === 'ready' && eligibleNearby.length === 0) ? (
+              <>
+                <Text style={styles.warnMeta}>
+                  {nearbyMessage ||
+                    `No pharmacy can deliver to this address within ${deliveryRadiusKm} km.`}
+                </Text>
+                <Text style={styles.cardMeta}>
+                  Delivery is limited to a {deliveryRadiusKm} km radius from your selected
+                  address. Change the address or choose Store Pickup.
+                </Text>
+              </>
             ) : null}
             {nearbyStatus === 'error' ? (
-              <Text style={styles.warnMeta}>{nearbyMessage || 'Coverage check failed.'}</Text>
+              <>
+                <Text style={styles.warnMeta}>{nearbyMessage || 'Coverage check failed.'}</Text>
+                <Text style={styles.cardMeta}>
+                  Delivery is only available from pharmacies within {deliveryRadiusKm} km of
+                  your selected address. Retry or choose Store Pickup.
+                </Text>
+              </>
             ) : null}
             {nearbyStatus === 'ready' && nearbyMessage ? (
               <Text style={styles.cardMeta}>{nearbyMessage}</Text>
             ) : null}
-            {nearbyStores.map((store) => {
+            {eligibleNearby.map((store) => {
               const isSelected = store.id === selectedStoreId;
               return (
                 <Pressable
@@ -384,7 +459,10 @@ export default function CheckoutScreen() {
             })}
             {nearbyStatus === 'unavailable' || nearbyStatus === 'error' ? (
               <View style={{ gap: 8, marginBottom: spacing.md }}>
-                <PrimaryButton label="Retry coverage check" onPress={() => void refreshNearbyStores()} />
+                <PrimaryButton
+                  label="Retry coverage check"
+                  onPress={() => void refreshNearbyStores({ force: true })}
+                />
               </View>
             ) : null}
           </>
@@ -634,19 +712,23 @@ export default function CheckoutScreen() {
                 : 'Processing...'
               : cartCount === 0
                 ? 'Cart is empty'
-                : quoteBlocking
-                  ? 'Fix charges first'
-                  : !isPickup && !canDeliver
-                    ? 'Add address'
-                    : !isPickup && !addressReady
-                      ? 'Complete address'
-                      : needsCardForm && !cardReady
-                        ? 'Enter test card'
-                        : needsCardForm
-                          ? 'Pay & place order'
-                          : isPickup
-                            ? 'Place pickup order'
-                            : 'Place Order'
+                : !isPickup && !canDeliver
+                  ? 'Add address'
+                  : !isPickup && !addressReady
+                    ? 'Complete address'
+                    : coverageBlocksCheckout
+                      ? coverageChecking
+                        ? 'Checking coverage...'
+                        : 'Delivery unavailable'
+                      : quoteBlocking
+                        ? 'Fix charges first'
+                        : needsCardForm && !cardReady
+                          ? 'Enter test card'
+                          : needsCardForm
+                            ? 'Pay & place order'
+                            : isPickup
+                              ? 'Place pickup order'
+                              : 'Place Order'
           }
           loading={processing}
           disabled={

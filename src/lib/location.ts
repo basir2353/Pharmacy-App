@@ -1,6 +1,8 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 
+import { LocationError, mapLocationFailure } from './locationErrors';
+
 export type DeviceCoords = {
   latitude: number;
   longitude: number;
@@ -25,10 +27,7 @@ export async function requestLocationPermission(): Promise<boolean> {
 }
 
 function mapGeoError(error: { code: number; message?: string }) {
-  if (error.code === 1) return new Error('Location permission denied');
-  if (error.code === 2) return new Error('GPS is disabled. Turn on location services and try again.');
-  if (error.code === 3) return new Error('Timed out waiting for GPS. Try again outdoors.');
-  return new Error(error.message || 'Could not get current location');
+  return mapLocationFailure(error.code, error.message);
 }
 
 export function getCurrentPosition(
@@ -60,7 +59,7 @@ export async function getDeviceLocation(options?: {
 }): Promise<DeviceCoords> {
   const allowed = await requestLocationPermission();
   if (!allowed) {
-    throw new Error('Location permission denied');
+    throw new LocationError('LOCATION_PERMISSION_DENIED');
   }
   const maximumAge = options?.forceFresh ? 0 : 10000;
   const timeoutMs = options?.timeoutMs ?? (options?.forceFresh ? 12000 : 15000);
@@ -68,7 +67,7 @@ export async function getDeviceLocation(options?: {
     return await getCurrentPosition(timeoutMs, maximumAge, true);
   } catch (err) {
     // Manual refresh: fall back to network/coarse location if GPS fix is slow indoors.
-    if (options?.forceFresh && err instanceof Error && err.message.includes('Timed out')) {
+    if (options?.forceFresh && err instanceof LocationError && err.code === 'LOCATION_TIMEOUT') {
       return getCurrentPosition(8000, 5000, false);
     }
     throw err;

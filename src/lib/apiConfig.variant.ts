@@ -4,6 +4,7 @@ export {
   PRODUCTION_API_BASE_URL,
   RELEASE_API_CONFIG_HELP,
   isReleaseApiUnconfigured,
+  resolveApiCandidateTimeoutMs,
   resolveApiCandidates,
 } from './apiConfig.release';
 export const DEV_LAN_API_BASE_URL = '';

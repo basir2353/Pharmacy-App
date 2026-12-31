@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import {
-  normalizeCheckoutAddressCoords,
-  validateCheckoutCityMatchesPin,
-} from './checkoutAddress';
+import { normalizeCheckoutAddressCoords } from './checkoutAddress';
 
 describe('normalizeCheckoutAddressCoords', () => {
   it('maps latitude/longitude into lat/lng without inventing values', () => {
@@ -77,15 +74,22 @@ describe('normalizeCheckoutAddressCoords', () => {
     assert.equal(normalizeCheckoutAddressCoords(undefined), undefined);
     assert.equal(normalizeCheckoutAddressCoords(null), undefined);
   });
-});
 
-describe('validateCheckoutCityMatchesPin', () => {
-  it('flags Karachi text with Islamabad pin', () => {
-    const result = validateCheckoutCityMatchesPin({
+  it('keeps saved city text and GPS pin even when they name different cities', () => {
+    const next = normalizeCheckoutAddressCoords({
+      id: 'addr-fixture',
+      label: 'Home',
+      line: 'Lane, f, Zone IV, Karachi',
       city: 'Karachi',
-      lat: 33.64,
-      lng: 73.16,
+      state: 'Islamabad Capital Territory',
+      country: 'Pakistan',
+      latitude: 33.6411782406945,
+      longitude: 73.16551208496095,
     });
-    assert.equal(result.ok, false);
+    assert.equal(next!.city, 'Karachi');
+    assert.equal(next!.lat, 33.6411782406945);
+    assert.equal(next!.lng, 73.16551208496095);
+    assert.equal(next!.latitude, 33.6411782406945);
+    assert.equal(next!.longitude, 73.16551208496095);
   });
 });

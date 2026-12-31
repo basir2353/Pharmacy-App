@@ -17,6 +17,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useApp } from '@/context/AppContext';
 import { loadStores } from '@/lib/api';
+import { resolveDeliveryRadiusKm, storeQueryForAddress } from '@/lib/storeDelivery';
 import { navigationRef } from '@/navigation/router';
 import { colors, radii, shadows, spacing } from '@/theme';
 import type { Pharmacy } from '@/types';
@@ -75,7 +76,8 @@ function sortStores(rows: Pharmacy[], sort: SortMode): Pharmacy[] {
 
 export default function PharmaciesScreen() {
   const insets = useSafeAreaInsets();
-  const { selectedStoreId, selectedAddressId, addresses } = useApp();
+  const { selectedStoreId, selectedAddressId, addresses, mobileConfig } = useApp();
+  const deliveryRadiusKm = resolveDeliveryRadiusKm(mobileConfig.deliveryRadiusKm);
   const [pharmacies, setPharmacies] = useState<Pharmacy[]>([]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortMode>('auto');
@@ -87,22 +89,14 @@ export default function PharmaciesScreen() {
     setStatus('loading');
     setError('');
     try {
-      const address = addresses.find((item) => item.id === selectedAddressId);
-      const next = await loadStores(
-        address
-          ? {
-              addressId: address.id,
-              lat: address.latitude ?? undefined,
-              lng: address.longitude ?? undefined,
-              city: address.city || undefined,
-              country: address.country || undefined,
-              sort,
-              openOnly,
-            }
-          : selectedAddressId
-            ? { addressId: selectedAddressId, sort, openOnly }
-            : { sort, openOnly },
-      );
+      const address =
+        addresses.find((item) => item.id === selectedAddressId) ??
+        (selectedAddressId ? { id: selectedAddressId } : null);
+      const next = await loadStores({
+        ...storeQueryForAddress(address),
+        sort,
+        openOnly,
+      });
       setPharmacies(next);
       setStatus('ready');
     } catch (err: unknown) {
@@ -125,10 +119,10 @@ export default function PharmaciesScreen() {
           [
             pharmacy.name,
             pharmacy.address,
+            pharmacy.area,
             pharmacy.city,
             pharmacy.pharmacist,
             pharmacy.phone,
-            ...(pharmacy.deliveryCities ?? []),
           ]
             .filter(Boolean)
             .some((value) => String(value).toLowerCase().includes(q)),
@@ -202,12 +196,14 @@ export default function PharmaciesScreen() {
           const badge = storeStatus(pharmacy);
           const deliveryLabel =
             pharmacy.available === false
-              ? 'Delivery unavailable for your address'
-              : (pharmacy.deliveryCities ?? []).length
-                ? `Delivers to ${(pharmacy.deliveryCities ?? []).join(', ')}`
-                : pharmacy.city
-                  ? `Based in ${pharmacy.city}`
-                  : null;
+              ? pharmacy.deliveryUnavailableReason?.trim() ||
+                `Outside delivery area — delivery unavailable for your selected address (${deliveryRadiusKm} km limit)`
+              : [
+                  pharmacy.area,
+                  pharmacy.city,
+                ].filter(Boolean).length
+                ? [pharmacy.area, pharmacy.city].filter(Boolean).join(', ')
+                : null;
           return (
             <View key={pharmacy.id} style={[styles.card, shadows.soft, selected && styles.selected]}>
               <Pressable
@@ -269,6 +265,11 @@ export default function PharmaciesScreen() {
             </View>
           );
         })}
+        <Text style={styles.meta}>
+          Delivery is available from pharmacies within {deliveryRadiusKm} km of your selected
+          delivery address. Outside that range stores stay browsable but cannot be selected for
+          delivery or checkout.
+        </Text>
       </ScrollView>
     </View>
   );

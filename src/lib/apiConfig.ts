@@ -5,5 +5,6 @@ export {
   PRODUCTION_API_BASE_URL,
   RELEASE_API_CONFIG_HELP,
   isReleaseApiUnconfigured,
+  resolveApiCandidateTimeoutMs,
   resolveApiCandidates,
 } from './apiConfig.variant';

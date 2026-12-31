@@ -145,6 +145,7 @@ function parse(path: string): Target {
       params: {
         latitude: latitude != null && latitude !== '' ? Number(latitude) : undefined,
         longitude: longitude != null && longitude !== '' ? Number(longitude) : undefined,
+        returnTo: query.get('returnTo') === 'Checkout' ? ('Checkout' as const) : undefined,
       },
     };
   }

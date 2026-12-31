@@ -5,12 +5,14 @@ import type {
   MobileConfig,
   PaymentMethod,
 } from '../types';
+import { DEFAULT_DELIVERY_RADIUS_KM } from '../lib/storeDelivery';
 
 /** Local fallbacks only. Live copy comes from `/catalog/mobile-config` and addresses from `/addresses/mine`. */
 
 export const DEFAULT_MOBILE_CONFIG: MobileConfig = {
   heroLight: 'Find Your',
   heroBold: 'Medicines Fast',
+  deliveryRadiusKm: DEFAULT_DELIVERY_RADIUS_KM,
   quickActions: [
     { id: 'upload', label: 'Upload', icon: 'camera-outline', href: '/scan' },
     { id: 'order', label: 'Order', icon: 'bag-outline', href: '/(tabs)/cart' },

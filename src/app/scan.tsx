@@ -59,6 +59,7 @@ import {
 import { resolveApiCandidates } from '@/lib/apiConfig';
 import { getIsOnline, probeConnectivity } from '@/lib/connectivity';
 import { formatMoney } from '@/lib/format';
+import { storeQueryForAddress } from '@/lib/storeDelivery';
 import {
   enqueueOfflineScan,
   lookupOfflineBarcode,
@@ -122,6 +123,8 @@ export default function ScanScreen() {
     isAuthenticated,
     user,
     addToCart,
+    addresses,
+    selectedAddressId,
   } = useApp();
   const [offlineBanner, setOfflineBanner] = useState('');
   const [lastCatalogSync, setLastCatalogSync] = useState<string | null>(null);
@@ -375,6 +378,10 @@ export default function ScanScreen() {
     setCaptureError('');
     setIdentifyLoading(true);
     setOfflineBanner('');
+    const availabilityQuery = storeQueryForAddress(
+      addresses.find((item) => item.id === selectedAddressId) ??
+        (selectedAddressId ? { id: selectedAddressId } : null),
+    );
     try {
       const base = resolveApiCandidates()[0];
       const online = base ? await probeConnectivity(base) : getIsOnline();
@@ -396,7 +403,7 @@ export default function ScanScreen() {
                 '',
             );
             if (productId) {
-              const avail = await loadAvailability(productId);
+              const avail = await loadAvailability(productId, availabilityQuery);
               result = {
                 ...result,
                 availability: availabilityFromStoreRows(avail.stores, selectedStoreId),
@@ -412,7 +419,7 @@ export default function ScanScreen() {
           try {
             const productId = String((result.exactMatch as { id?: string }).id || '');
             if (productId) {
-              const avail = await loadAvailability(productId);
+              const avail = await loadAvailability(productId, availabilityQuery);
               result = {
                 ...result,
                 availability: availabilityFromStoreRows(avail.stores, selectedStoreId),

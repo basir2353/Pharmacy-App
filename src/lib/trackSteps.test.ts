@@ -39,3 +39,91 @@ test('assigned placed order does not auto-complete confirmed', () => {
   assert.equal(steps.find((s) => s.id === 'assigned')?.completed, true)
   assert.equal(steps.find((s) => s.id === 'confirmed')?.completed, false)
 })
+
+test('pickup placed order uses store-collection steps, never rider or delivery steps', () => {
+  const steps = buildTrackingSteps(
+    'placed',
+    'unassigned',
+    [{ label: 'Order placed', at: '2026-12-30T05:35:14.198Z' }],
+    '2026-12-30T05:35:14.198Z',
+    null,
+    'pickup',
+  )
+  assert.deepEqual(steps.map((s) => s.id), ['confirmed', 'packed', 'ready', 'collected'])
+  assert.deepEqual(steps.map((s) => s.title), [
+    'Order confirmed',
+    'Preparing for pickup',
+    'Ready for pickup',
+    'Collected',
+  ])
+  assert.equal(steps[0]?.completed, true)
+  assert.equal(steps[1]?.completed, false)
+  assert.equal(steps[2]?.completed, false)
+  assert.equal(steps[3]?.completed, false)
+  assert.ok(steps[0]?.timeLabel)
+  assert.equal(steps.some((s) => /rider|on the way|delivered/i.test(s.title)), false)
+})
+
+test('pickup status and admin status activities advance collection steps', () => {
+  const ready = buildTrackingSteps(
+    'ready_for_pickup',
+    'unassigned',
+    [
+      { label: 'Order placed', at: '2026-12-30T05:35:14.198Z' },
+      { label: 'Status: preparing', at: '2026-12-30T05:40:00.000Z' },
+      { label: 'Status: ready for pickup', at: '2026-12-30T05:50:00.000Z' },
+    ],
+    '2026-12-30T05:35:14.198Z',
+    null,
+    'pickup',
+  )
+  assert.deepEqual(ready.map((s) => s.completed), [true, true, true, false])
+  assert.ok(ready[1]?.timeLabel)
+  assert.ok(ready[2]?.timeLabel)
+
+  const collected = buildTrackingSteps(
+    'collected',
+    'unassigned',
+    [
+      { label: 'Order placed', at: '2026-12-30T05:35:14.198Z' },
+      { label: 'Status: collected', at: '2026-12-30T06:10:00.000Z' },
+    ],
+    '2026-12-30T05:35:14.198Z',
+    null,
+    'pickup',
+  )
+  assert.deepEqual(collected.map((s) => s.completed), [true, true, true, true])
+  assert.ok(collected[3]?.timeLabel)
+})
+
+test('pickup cancelled order shows placed and cancelled steps', () => {
+  const steps = buildTrackingSteps(
+    'cancelled',
+    'unassigned',
+    [{ label: 'Status: cancelled', at: '2026-12-30T06:00:00.000Z' }],
+    '2026-12-30T05:35:14.198Z',
+    null,
+    'pickup',
+  )
+  assert.deepEqual(steps.map((s) => s.id), ['placed', 'cancelled'])
+  assert.equal(steps.every((s) => s.completed), true)
+})
+
+test('standard delivery order keeps rider delivery steps', () => {
+  const steps = buildTrackingSteps(
+    'placed',
+    'unassigned',
+    [{ label: 'Order placed', at: '2026-12-01T09:00:00.000Z' }],
+    '2026-12-01T09:00:00.000Z',
+    null,
+    'standard',
+  )
+  assert.deepEqual(steps.map((s) => s.id), [
+    'placed',
+    'confirmed',
+    'assigned',
+    'picked',
+    'on_way',
+    'delivered',
+  ])
+})

@@ -38,6 +38,7 @@ import {
   type MedicineSafetyBundle,
 } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
+import { storeQueryForAddress } from '@/lib/storeDelivery';
 import { colors, radii, shadows, spacing } from '@/theme';
 import type { Product, ProductRatingSummary, PublicProductReview, StoreAvailability } from '@/types';
 
@@ -62,6 +63,8 @@ export default function ProductDetailScreen() {
     rememberProducts,
     addProductToCart,
     isAuthenticated,
+    addresses,
+    selectedAddressId,
   } = useApp();
   const goBack = useCallback(() => {
     if (navigation.canGoBack()) {
@@ -379,7 +382,11 @@ export default function ProductDetailScreen() {
                 <Pressable
                   style={styles.secondaryBtn}
                   onPress={() => {
-                    void loadAvailability(product.id).then((payload) => {
+                    const query = storeQueryForAddress(
+                      addresses.find((item) => item.id === selectedAddressId) ??
+                        (selectedAddressId ? { id: selectedAddressId } : null),
+                    );
+                    void loadAvailability(product.id, query).then((payload) => {
                       setAvailability(payload.stores);
                       setShowStores(true);
                     });

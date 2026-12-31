@@ -6,8 +6,22 @@ import { PRODUCT_IMAGES } from '../data/products';
 import {
   RELEASE_API_CONFIG_HELP,
   isReleaseApiUnconfigured,
+  resolveApiCandidateTimeoutMs,
   resolveApiCandidates,
 } from './apiConfig';
+import { DEFAULT_API_REQUEST_TIMEOUT_MS } from './apiConfig.shared';
+import { mapAddress } from './addressMapping';
+import {
+  mapCatalogStore,
+  type CatalogStorePayload,
+  type StoreAddressQuery,
+} from './storeDelivery';
+import {
+  fetchWithTimeout,
+  isTransportFailure,
+  orderApiCandidates,
+  requestWithFailover,
+} from './apiTransport';
 import { normalizeCheckoutAddressCoords } from './checkoutAddress';
 import type {
   Address,
@@ -69,18 +83,6 @@ function customerTokenSetOptions() {
         storage: Keychain.STORAGE_TYPE.AES_GCM_NO_AUTH,
       }
     : { service: CUSTOMER_TOKEN_SERVICE };
-}
-
-function isTransportFailure(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const message = error.message.toLowerCase();
-  return (
-    message.includes('network request failed') ||
-    message.includes('failed to connect') ||
-    message.includes('network error') ||
-    message.includes('api timeout') ||
-    message.includes('the internet connection appears to be offline')
-  );
 }
 
 const TONES = ['blue', 'pink', 'mint', 'lavender'] as const;
@@ -159,29 +161,17 @@ export type ProfileUpdateInput = {
   allergies: string;
 };
 
-async function fetchOnce(
-  base: string,
-  path: string,
-  init: RequestInit,
-  headers: Headers,
-  timeoutMs = 20000,
-) {
-  const timeout = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error(`API timeout (${base}${path})`)), timeoutMs);
-  });
-  return (await Promise.race([
-    fetch(`${base}${path}`, { ...init, headers }),
-    timeout,
-  ])) as Response;
-}
-
 function isMultipartBody(body: RequestInit['body']) {
   if (!body) return false;
   if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
   return typeof body === 'object' && '_parts' in (body as object);
 }
 
-async function request(path: string, init: RequestInit = {}, timeoutMs = 20000) {
+async function request(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_API_REQUEST_TIMEOUT_MS,
+): Promise<any> {
   const headers = new Headers(init.headers);
   const requestToken = token;
   if (init.body && !isMultipartBody(init.body) && !headers.has('Content-Type')) {
@@ -195,56 +185,23 @@ async function request(path: string, init: RequestInit = {}, timeoutMs = 20000) 
     error.code = 'API_BASE_UNCONFIGURED';
     throw error;
   }
-  // Prefer configured order (USB 127.0.0.1 first). Keep last-good base only as a soft hint after.
-  const bases = [
-    ...candidates,
-    ...(API_BASE && !candidates.includes(API_BASE) ? [API_BASE] : []),
-  ].filter(Boolean);
-  let lastError: unknown;
-
-  for (const base of bases) {
-    try {
-      const response = await fetchOnce(base, path, init, headers, timeoutMs);
-      if (!response.ok) {
-        let message = `Request failed (${response.status})`;
-        let code: string | undefined;
-        let parsedJson = false;
-        try {
-          const payload = (await response.json()) as { message?: string; code?: string };
-          parsedJson = true;
-          if (payload.message) message = payload.message;
-          code = payload.code;
-        } catch {
-          message = `Request failed (${response.status})`;
-        }
-        // Production or a stale host can answer unmatched routes with an HTML 404.
-        // Try the next API candidate instead of surfacing "Request failed (404)".
-        if (response.status === 404 && !parsedJson && bases.indexOf(base) < bases.length - 1) {
-          lastError = new Error(message);
-          continue;
-        }
-        API_BASE = base;
-        const error = new Error(message) as ApiError;
-        error.status = response.status;
-        error.code = code;
-        if (response.status === 401 && requestToken && token === requestToken) {
-          await clearCustomerSession();
-          notifySessionInvalidated();
-        }
-        throw error;
-      }
+  const bases = orderApiCandidates(candidates, API_BASE);
+  return requestWithFailover({
+    bases,
+    path,
+    init,
+    headers,
+    timeoutMs,
+    timeoutForBase: resolveApiCandidateTimeoutMs,
+    onBaseAccepted: (base) => {
       API_BASE = base;
-      if (response.status === 204) return null;
-      return response.json();
-    } catch (error) {
-      // Auth/validation errors must surface; only rotate hosts on transport failures.
-      if (error instanceof Error && 'status' in error) throw error;
-      lastError = error;
-      if (!isTransportFailure(error)) throw error;
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error('Network request failed');
+    },
+    shouldClearSession: () => Boolean(requestToken) && token === requestToken,
+    onUnauthorized: async () => {
+      await clearCustomerSession();
+      notifySessionInvalidated();
+    },
+  });
 }
 
 export type AuthCredentials = {
@@ -519,11 +476,17 @@ export async function loadAuthenticatedDataUri(path: string, familyMemberId?: st
     error.code = 'API_BASE_UNCONFIGURED';
     throw error;
   }
-  const bases = [API_BASE, ...candidates.filter((candidate) => candidate !== API_BASE)].filter(Boolean);
+  const bases = orderApiCandidates(candidates, API_BASE);
   let lastError: unknown;
   for (const base of bases) {
     try {
-      const response = await fetchOnce(base, requestPath, {}, headers, 20000);
+      const response = await fetchWithTimeout(
+        base,
+        requestPath,
+        {},
+        headers,
+        resolveApiCandidateTimeoutMs(base, DEFAULT_API_REQUEST_TIMEOUT_MS),
+      );
       API_BASE = base;
       if (!response.ok) {
         throw Object.assign(new Error(`Request failed (${response.status})`), {
@@ -670,8 +633,19 @@ export async function loadProduct(id: string): Promise<Product> {
   return toProduct(payload.product, 0);
 }
 
-export async function loadAvailability(id: string): Promise<{ sku: string; stores: StoreAvailability[] }> {
-  return request(`/catalog/products/${encodeURIComponent(id)}/availability`) as Promise<{
+export async function loadAvailability(
+  id: string,
+  query?: StoreAddressQuery,
+): Promise<{ sku: string; stores: StoreAvailability[] }> {
+  const params = new URLSearchParams();
+  if (query?.addressId) params.set('addressId', query.addressId);
+  if (query?.lat != null) params.set('lat', String(query.lat));
+  if (query?.lng != null) params.set('lng', String(query.lng));
+  if (query?.country) params.set('country', query.country);
+  const suffix = params.toString() ? `?${params}` : '';
+  return request(
+    `/catalog/products/${encodeURIComponent(id)}/availability${suffix}`,
+  ) as Promise<{
     sku: string;
     stores: StoreAvailability[];
   }>;
@@ -705,24 +679,9 @@ export async function loadStores(query?: {
   if (query?.openOnly) params.set('openOnly', '1');
   const suffix = params.toString() ? `?${params}` : '';
   const payload = (await request(`/catalog/stores${suffix}`)) as {
-    stores: {
-      id: string;
-      name: string;
-      address: string;
-      openUntil: string;
-      rating: number;
-      pharmacist?: string;
-    }[];
+    stores: CatalogStorePayload[];
   };
-  return payload.stores.map((store) => ({
-    id: store.id,
-    name: store.name,
-    distance: 'Nearby',
-    openUntil: store.openUntil,
-    rating: store.rating,
-    address: store.address,
-    pharmacist: store.pharmacist,
-  }));
+  return (payload.stores ?? []).map(mapCatalogStore);
 }
 
 export async function loadStore(
@@ -735,10 +694,18 @@ export async function loadStore(
     country?: string;
   },
 ): Promise<Pharmacy> {
-  const stores = await loadStores({ ...query });
-  const store = stores.find((item) => item.id === storeId);
-  if (!store) throw new Error('Pharmacy not found or unavailable');
-  return store;
+  const params = new URLSearchParams();
+  if (query?.addressId) params.set('addressId', query.addressId);
+  if (query?.lat != null) params.set('lat', String(query.lat));
+  if (query?.lng != null) params.set('lng', String(query.lng));
+  if (query?.city) params.set('city', query.city);
+  if (query?.country) params.set('country', query.country);
+  const suffix = params.toString() ? `?${params}` : '';
+  const payload = (await request(
+    `/catalog/stores/${encodeURIComponent(storeId)}${suffix}`,
+  )) as { store: CatalogStorePayload };
+  if (!payload?.store) throw new Error('Pharmacy not found or unavailable');
+  return mapCatalogStore(payload.store);
 }
 
 export async function loadReminders(familyMemberId?: string): Promise<Reminder[]> {
@@ -1151,25 +1118,6 @@ export async function loadMobileConfig(): Promise<{ config: MobileConfig; promos
 export async function validatePromo(code: string): Promise<PromoInfo> {
   const params = new URLSearchParams({ code: code.trim() });
   return request(`/catalog/promos/validate?${params}`) as Promise<PromoInfo>;
-}
-
-function mapAddress(item: Address): Address {
-  return {
-    id: item.id,
-    label: item.label,
-    line: item.line,
-    street: item.street ?? '',
-    subCity: item.subCity ?? '',
-    city: item.city ?? '',
-    state: item.state ?? '',
-    country: item.country ?? '',
-    postalCode: item.postalCode ?? '',
-    landmark: item.landmark ?? '',
-    phone: item.phone ?? '',
-    latitude: item.latitude ?? null,
-    longitude: item.longitude ?? null,
-    isDefault: Boolean(item.isDefault),
-  };
 }
 
 export async function loadMyFavorites(): Promise<{
@@ -1962,6 +1910,8 @@ export async function loadNearbyStores(input: {
         street: input.address.street,
         area: input.address.area ?? input.address.subCity,
         city: input.address.city,
+        state: input.address.state,
+        country: input.address.country,
         landmark: input.address.landmark,
         deliveryInstructions: input.address.deliveryInstructions,
         line: input.address.line,

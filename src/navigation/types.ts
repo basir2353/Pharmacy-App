@@ -55,7 +55,7 @@ export type RootStackParamList = {
         returnTo?: 'Checkout';
       }
     | undefined;
-  AddressMap: { latitude?: number; longitude?: number } | undefined;
+  AddressMap: { latitude?: number; longitude?: number; returnTo?: 'Checkout' } | undefined;
   Prescriptions: FamilyHealthParams | undefined;
   Notifications: undefined;
   NotificationSettings: undefined;
