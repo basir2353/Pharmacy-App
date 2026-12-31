@@ -32,7 +32,11 @@ export default function SignUpScreen() {
       : !isValidEmail(email)
         ? 'Enter a valid email address'
         : '';
-    const nextPasswordError = validateCustomerPassword(password);
+    const nextPasswordError = !password
+      ? 'Password is required'
+      : password.length < 6
+        ? 'Password must be at least 6 characters'
+        : '';
     setNameError(nextNameError);
     setEmailError(nextEmailError);
     setPasswordError(nextPasswordError);
@@ -115,7 +119,7 @@ export default function SignUpScreen() {
         secureToggle
         textContentType="newPassword"
         autoComplete="password-new"
-        placeholder={`At least ${CUSTOMER_PASSWORD_MIN_LENGTH} characters`}
+        placeholder="At least 6 characters"
         returnKeyType="next"
       />
       <AuthTextField

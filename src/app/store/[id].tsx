@@ -21,11 +21,6 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { ProductCard } from '@/components/ProductCard';
 import { useApp } from '@/context/AppContext';
 import { loadCatalog, loadCategories, loadStore } from '@/lib/api';
-import {
-  resolveDeliveryRadiusKm,
-  storeDeliveryBlockReason,
-  storeQueryForAddress,
-} from '@/lib/storeDelivery';
 import { colors, radii, shadows, spacing } from '@/theme';
 import type { Pharmacy, Product } from '@/types';
 
@@ -80,9 +75,7 @@ export default function StoreDetailScreen() {
     rememberProducts,
     selectedAddressId,
     addresses,
-    mobileConfig,
   } = useApp();
-  const deliveryRadiusKm = resolveDeliveryRadiusKm(mobileConfig.deliveryRadiusKm);
 
   const [store, setStore] = useState<Pharmacy | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
@@ -101,10 +94,21 @@ export default function StoreDetailScreen() {
     setStatus('loading');
     setError('');
     try {
-      const address =
-        addresses.find((item) => item.id === selectedAddressId) ??
-        (selectedAddressId ? { id: selectedAddressId } : null);
-      const nextStore = await loadStore(storeId, storeQueryForAddress(address));
+      const address = addresses.find((item) => item.id === selectedAddressId);
+      const nextStore = await loadStore(
+        storeId,
+        address
+          ? {
+              addressId: address.id,
+              lat: address.latitude ?? undefined,
+              lng: address.longitude ?? undefined,
+              city: address.city || undefined,
+              country: address.country || undefined,
+            }
+          : selectedAddressId
+            ? { addressId: selectedAddressId }
+            : undefined,
+      );
       setStore(nextStore);
       if (nextStore.orderEligible === false) {
         setCategories([]);
@@ -139,10 +143,6 @@ export default function StoreDetailScreen() {
 
   const badge = statusLabel(store);
   const isShoppingHere = selectedStoreId === storeId;
-  const storeBlockReason = store
-    ? storeDeliveryBlockReason(store, deliveryRadiusKm)
-    : null;
-  const canSelectStore = Boolean(store) && storeBlockReason === null;
 
   const cartHasOtherStoreItems = useMemo(() => {
     return cart.some((item) => {
@@ -170,11 +170,17 @@ export default function StoreDetailScreen() {
   }, [store]);
 
   const onShopHere = () => {
-    if (!store || storeBlockReason) {
+    if (!store?.orderEligible) {
       Alert.alert(
-        store?.available === false ? 'Outside delivery area' : 'Store unavailable',
-        storeBlockReason ||
-          (store?.orderEligibilityReason || 'This store cannot be selected right now.'),
+        'Store unavailable',
+        store?.orderEligibilityReason || 'This store is not accepting orders right now.',
+      );
+      return;
+    }
+    if (store.available === false) {
+      Alert.alert(
+        'Outside delivery area',
+        'You can browse this store, but checkout is blocked for your current delivery address.',
       );
       return;
     }
@@ -266,11 +272,7 @@ export default function StoreDetailScreen() {
               <Text style={styles.badgeText}>{badge.text}</Text>
             </View>
             <Text style={styles.meta}>{store.address || 'Address not published yet'}</Text>
-            {[store.area, store.city].filter(Boolean).length ? (
-              <Text style={styles.meta}>
-                {[store.area, store.city].filter(Boolean).join(', ')}
-              </Text>
-            ) : null}
+            {store.city ? <Text style={styles.meta}>{store.city}</Text> : null}
             <Text style={styles.meta}>
               {[
                 store.distance ? store.distance : null,
@@ -279,12 +281,6 @@ export default function StoreDetailScreen() {
               ]
                 .filter(Boolean)
                 .join(' · ')}
-            </Text>
-            <Text style={styles.meta}>
-              Delivery radius: up to {deliveryRadiusKm} km
-              {store.deliveryDistanceKm != null
-                ? ` · ${store.deliveryDistanceKm.toFixed(1)} km from your selected address`
-                : ' · distance not verified for your selected address'}
             </Text>
             {store.pharmacist ? (
               <Text style={styles.meta}>Pharmacist: {store.pharmacist}</Text>
@@ -297,6 +293,16 @@ export default function StoreDetailScreen() {
               </Pressable>
             ) : (
               <Text style={styles.meta}>Phone not published yet</Text>
+            )}
+            {(store.deliveryCities ?? []).length ? (
+              <Text style={styles.meta}>
+                Delivery cities: {(store.deliveryCities ?? []).join(', ')}
+              </Text>
+            ) : (
+              <Text style={styles.meta}>
+                Multi-city delivery list not configured
+                {store.city ? ` · store city ${store.city}` : ''}
+              </Text>
             )}
             {isShoppingHere ? <Text style={styles.shoppingHere}>Shopping here</Text> : null}
           </View>
@@ -316,19 +322,15 @@ export default function StoreDetailScreen() {
           <View style={styles.actions}>
             <PrimaryButton
               label={
-                storeBlockReason
-                  ? store.orderEligible === false
-                    ? 'Unavailable'
-                    : store.available === false
-                      ? 'Outside delivery area'
-                      : 'Unavailable'
-                  : isShoppingHere
-                    ? 'Continue shopping'
-                    : 'Shop here'
+                isShoppingHere
+                  ? 'Continue shopping'
+                  : store.orderEligible
+                    ? 'Shop here'
+                    : 'Unavailable'
               }
               onPress={onShopHere}
               loading={shopping}
-              disabled={!canSelectStore}
+              disabled={store.orderEligible === false}
             />
             <View style={styles.secondaryActions}>
               <Pressable style={styles.messageBtn} onPress={openPhone}>
@@ -357,13 +359,6 @@ export default function StoreDetailScreen() {
             <Text style={styles.hint}>
               Catalog shopping is closed for this store
               {store.orderEligibilityReason ? `: ${store.orderEligibilityReason}` : '.'}
-            </Text>
-          ) : store.available === false ? (
-            <Text style={styles.hint}>
-              Outside delivery area for your selected address
-              {store.deliveryUnavailableReason ? `: ${store.deliveryUnavailableReason}` : '.'} You
-              can browse products, but this store cannot be selected for delivery or checkout.
-              Change your delivery address to check coverage.
             </Text>
           ) : (
             <Text style={styles.hint}>

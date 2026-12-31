@@ -74,10 +74,7 @@ export type GeocodedPlace = {
 export type AddressInput = {
   label: string;
   line?: string;
-  recipientName?: string;
-  houseNo?: string;
   street?: string;
-  area?: string;
   subCity?: string;
   city?: string;
   state?: string;
@@ -85,7 +82,6 @@ export type AddressInput = {
   postalCode?: string;
   landmark?: string;
   phone?: string;
-  deliveryInstructions?: string;
   latitude?: number | null;
   longitude?: number | null;
   isDefault?: boolean;
@@ -240,7 +236,6 @@ export type HealthTip = {
 export type MobileConfig = {
   heroLight: string;
   heroBold: string;
-  deliveryRadiusKm: number;
   currency?: AppCurrency;
   currencyCode?: CurrencyCode;
   currencyConfig?: CurrencyConfig;
@@ -407,8 +402,9 @@ export type Pharmacy = {
   rating: number;
   address: string;
   city?: string;
-  area?: string;
   country?: string;
+  deliveryCities?: string[];
+  maxDeliveryDistanceKm?: number | null;
   phone?: string;
   pharmacist?: string;
   mapLat?: number | null;
@@ -419,7 +415,6 @@ export type Pharmacy = {
   isOpen?: boolean;
   acceptingOrders?: boolean;
   available?: boolean;
-  deliveryUnavailableReason?: string | null;
   orderEligible?: boolean;
   orderEligibilityReason?: string | null;
 };

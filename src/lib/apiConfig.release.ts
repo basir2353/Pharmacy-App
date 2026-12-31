@@ -1,5 +1,3 @@
-import { trimApiBase } from './apiConfig.shared';
-
 /**
  * RELEASE BLOCKER — production HTTPS API origin.
  * Release bundles include this endpoint only. Cleartext HTTP is not allowed.
@@ -14,7 +12,7 @@ export function isReleaseApiUnconfigured() {
 }
 
 export function resolveApiCandidates(): string[] {
-  const production = trimApiBase(PRODUCTION_API_BASE_URL);
+  const production = PRODUCTION_API_BASE_URL.trim().replace(/\/+$/, '');
   if (!production) return [];
   if (!production.startsWith('https://')) {
     throw new Error(
@@ -22,9 +20,4 @@ export function resolveApiCandidates(): string[] {
     );
   }
   return [production];
-}
-
-/** Release has no local candidates; the requested (production HTTPS) timeout applies. */
-export function resolveApiCandidateTimeoutMs(_base: string, requestedTimeoutMs: number): number {
-  return requestedTimeoutMs;
 }

@@ -29,7 +29,6 @@ import {
   loadNotifications,
   loadProduct,
   loadProfile,
-  loadStore,
   loadStores,
   loadSystemCurrency,
   loginCustomer,
@@ -72,7 +71,10 @@ import {
   checkoutItemsFingerprint,
   remapCartToStoreCatalog,
 } from '../lib/checkoutStore';
-import { isAddressComplete, missingAddressFields } from '../lib/addressComplete';
+import {
+  normalizeCheckoutAddressCoords,
+  validateCheckoutCityMatchesPin,
+} from '../lib/checkoutAddress';
 import {
   buildCardPaymentFingerprint,
   newCardPaymentIdempotencyKey,
@@ -87,21 +89,6 @@ import {
   saveStoredStoreId,
   type PendingCheckout,
 } from '../lib/session';
-import { pendingCheckoutForSessionInvalidation } from '../lib/checkoutIntent';
-import { createSharedRequestRunner, type SharedRequestRunner } from '../lib/requestDedup';
-import {
-  buildNearbyRequestKey,
-  cartItemsSignature,
-  resolveCartQuoteState,
-} from '../lib/requestKeys';
-import {
-  addressRefreshKey,
-  catalogStoreCacheKey,
-  pickStoreForAddress,
-  storeDeliveryBlockReason,
-  storeQueryForAddress,
-} from '../lib/storeDelivery';
-import { navigationRef } from '../navigation/router';
 import type {
   Address,
   AddressInput,
@@ -118,8 +105,6 @@ import type {
 } from '../types';
 
 export type AuthStatus = 'unknown' | 'signedOut' | 'signedIn';
-
-class CatalogRefreshSuperseded extends Error {}
 
 type CheckoutPlan = {
   split: boolean;
@@ -185,7 +170,7 @@ type AppContextValue = {
   nearbyMessage: string | null;
   nearbyLoading: boolean;
   nearbyStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
-  refreshNearbyStores: (options?: { force?: boolean }) => Promise<void>;
+  refreshNearbyStores: () => Promise<void>;
   checkoutPlan: CheckoutPlan | null;
   refreshCheckoutPlan: () => Promise<void>;
   confirmSplit: boolean;
@@ -197,7 +182,7 @@ type AppContextValue = {
   getProduct: (productId: string) => Product | undefined;
   /** Keep product metadata for cart lines across store catalog switches. */
   rememberProducts: (rows: Product[]) => void;
-  refreshCatalog: (options?: { force?: boolean }) => Promise<void>;
+  refreshCatalog: () => Promise<void>;
   addToCart: (productId: string, quantity?: number) => void;
   /** Add using a concrete product (store browse) without requiring it in the active catalog. */
   addProductToCart: (product: Product, quantity?: number) => void;
@@ -228,19 +213,8 @@ type AppContextValue = {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const CATALOG_FRESHNESS_MS = 5_000;
-const CURRENCY_FRESHNESS_MS = 60_000;
-const CURRENCY_POLL_INTERVAL_MS = 5 * 60_000;
-const UNREAD_FRESHNESS_MS = 3_000;
-const NEARBY_FRESHNESS_MS = 10_000;
-
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authStatus, setAuthStatusState] = useState<AuthStatus>('unknown');
-  const authStatusRef = useRef<AuthStatus>('unknown');
-  const setAuthStatus = useCallback((next: AuthStatus) => {
-    authStatusRef.current = next;
-    setAuthStatusState(next);
-  }, []);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('unknown');
   const [products, setProducts] = useState<Product[]>([]);
   /** Survives focused-catalog switches so multi-store cart lines stay visible. */
   const [productById, setProductById] = useState<Record<string, Product>>({});
@@ -279,85 +253,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [nearbyStores, setNearbyStores] = useState<NearbyStoreOption[]>([]);
   const [nearbyMessage, setNearbyMessage] = useState<string | null>(null);
   const [nearbyLoading, setNearbyLoading] = useState(false);
-  // Address key that the current nearby result belongs to. A result from a
-  // previous/edited address is never treated as valid coverage.
-  const [nearbyCoverageKey, setNearbyCoverageKey] = useState('');
   const [pickupName, setPickupName] = useState('');
   const [pickupPhone, setPickupPhone] = useState('');
   const selectedStore = stores.find((store) => store.id === selectedStoreId) ?? null;
-  const selectedAddress = addresses.find((item) => item.id === selectedAddressId) ?? null;
-  const selectedAddressKey = addressRefreshKey(selectedAddress);
-
-  // Latest-value refs keep long-lived callbacks/effects stable (no dependency churn
-  // from product/cart array identity changes while their contents are unchanged).
-  const cartRef = useRef<CartItem[]>([]);
-  const productsRef = useRef<Product[]>([]);
-  const storesRef = useRef<Pharmacy[]>([]);
-  const catalogTaskIdRef = useRef(0);
-  const catalogForceNonceRef = useRef(0);
-  const storeSelectionTokenRef = useRef(0);
-  const activeStoreSelectionRef = useRef<number | null>(null);
-  const selectedStoreIdRef = useRef<string | null>(null);
-  const addressesRef = useRef<Address[]>([]);
-  const selectedAddressIdRef = useRef('');
-  const eligibilityAddressKeyRef = useRef('');
-  const addressRefreshTriggeredKeyRef = useRef('');
-  const selectedDeliveryIdRef = useRef<'standard' | 'express' | 'pickup'>('express');
-  const unreadCountRef = useRef(0);
-  const hydratingProductIdsRef = useRef<Set<string>>(new Set());
-  const nearbyLastKeyRef = useRef('');
-  const quotedAddressKeyRef = useRef('');
-  const mobileConfigRef = useRef<MobileConfig>(DEFAULT_MOBILE_CONFIG);
-  const [catalogRevision, setCatalogRevision] = useState(0);
-  const requestRunnersRef = useRef<{
-    catalog: SharedRequestRunner;
-    currency: SharedRequestRunner;
-    unread: SharedRequestRunner;
-    nearby: SharedRequestRunner;
-  } | null>(null);
-  if (!requestRunnersRef.current) {
-    requestRunnersRef.current = {
-      catalog: createSharedRequestRunner(),
-      currency: createSharedRequestRunner(),
-      unread: createSharedRequestRunner(),
-      nearby: createSharedRequestRunner(),
-    };
-  }
-  const runners = requestRunnersRef.current;
-
-  cartRef.current = cart;
-  productsRef.current = products;
-  storesRef.current = stores;
-  selectedStoreIdRef.current = selectedStoreId;
-  addressesRef.current = addresses;
-  selectedAddressIdRef.current = selectedAddressId;
-  selectedDeliveryIdRef.current = selectedDeliveryId;
-  mobileConfigRef.current = mobileConfig;
-
-  const applyUnreadCount = useCallback((count: number) => {
-    unreadCountRef.current = count;
-    setUnreadNotificationCount(count);
-  }, []);
-
-  const refreshSystemCurrency = useCallback(async () => {
-    try {
-      const result = await runners.currency.run(
-        'system-currency',
-        async () => {
-          const payload = await loadSystemCurrency();
-          setAppCurrency(payload.currency, { fromServer: true });
-          return payload.currency;
-        },
-        { maxAgeMs: CURRENCY_FRESHNESS_MS },
-      );
-      if (!result.executed) {
-        // Re-apply a recent server value so it stays authoritative after a mobile-config refresh.
-        setAppCurrency(result.value, { fromServer: true });
-      }
-    } catch {
-      // Keep last known / cached value when offline.
-    }
-  }, [runners]);
 
   const deliveryOptions = mobileConfig.deliveryOptions?.length
     ? mobileConfig.deliveryOptions
@@ -371,25 +269,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (selectedDeliveryId === 'pickup') return 'idle' as const;
     if (!selectedAddressId) return 'idle' as const;
     if (nearbyLoading) return 'loading' as const;
-    if (nearbyCoverageKey !== `${selectedDeliveryId}|${selectedAddressKey}`) {
-      return 'idle' as const;
-    }
     if (nearbyStores.length > 0) return 'ready' as const;
     if (nearbyMessage && /could not|try again|failed/i.test(nearbyMessage)) return 'error' as const;
     if (nearbyMessage) return 'unavailable' as const;
     return 'idle' as const;
-  }, [
-    selectedDeliveryId,
-    selectedAddressId,
-    selectedAddressKey,
-    nearbyCoverageKey,
-    nearbyLoading,
-    nearbyStores.length,
-    nearbyMessage,
-  ]);
+  }, [selectedDeliveryId, selectedAddressId, nearbyLoading, nearbyStores.length, nearbyMessage]);
 
   const bootstrapAuthenticatedSession = useCallback(async (sessionUser?: ProfileUser | null) => {
-    catalogTaskIdRef.current += 1;
     setCatalogStatus('loading');
     setCatalogError('');
     try {
@@ -404,19 +290,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (nextUser) setUser(nextUser);
 
-      let notificationsLoaded = false;
-      const [nextOrders, mobile, nextAddresses, notifications, nextFavorites] =
+      const [nextStores, nextOrders, mobile, nextAddresses, notifications, nextFavorites] =
         await Promise.all([
+          loadStores().catch(() => [] as Pharmacy[]),
           loadMyOrders().catch(() => []),
           loadMobileConfig().catch(() => null),
           // Failed address load must not invent saved addresses for signed-in users.
           loadMyAddresses().catch(() => [] as Address[]),
-          loadNotifications()
-            .then((payload) => {
-              notificationsLoaded = true;
-              return payload;
-            })
-            .catch(() => ({ unreadCount: 0, notifications: [] })),
+          loadNotifications().catch(() => ({ unreadCount: 0, notifications: [] })),
           loadMyFavorites()
             .then((payload) => {
               setFavoritesStatus('ready');
@@ -435,54 +316,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Customer session expired. Please sign in again.');
       }
       setFavorites(nextFavorites);
-      const realAddresses = nextAddresses.filter((item) => !isPlaceholderAddressId(item.id));
-      const currentSelectedAddressId = selectedAddressIdRef.current;
-      const selectedAddressIdForBootstrap = realAddresses.some(
-        (item) => item.id === currentSelectedAddressId,
-      )
-        ? currentSelectedAddressId
-        : realAddresses[0]?.id ?? '';
-      const selectedAddressForBootstrap =
-        realAddresses.find((item) => item.id === selectedAddressIdForBootstrap) ?? null;
-      addressesRef.current = realAddresses;
-      selectedAddressIdRef.current = selectedAddressIdForBootstrap;
-      setAddresses(realAddresses);
-      setSelectedAddressId(selectedAddressIdForBootstrap);
-      eligibilityAddressKeyRef.current = addressRefreshKey(selectedAddressForBootstrap);
-      addressRefreshTriggeredKeyRef.current = addressRefreshKey(selectedAddressForBootstrap);
-      // Store eligibility must be evaluated against the selected delivery address.
-      const nextStores = await loadStores(
-        storeQueryForAddress(selectedAddressForBootstrap),
-      ).catch(() => [] as Pharmacy[]);
-      storesRef.current = nextStores;
       setStores(nextStores);
       const storedStoreId = await loadStoredStoreId().catch(() => null);
-      const bootstrapRadiusKm =
-        mobile?.config?.deliveryRadiusKm ?? mobileConfigRef.current.deliveryRadiusKm;
-      const firstStoreId = pickStoreForAddress(nextStores, {
-        currentId: null,
-        preferredId: storedStoreId,
-        deliveryRadiusKm: bootstrapRadiusKm,
-      });
-      selectedStoreIdRef.current = firstStoreId;
+      const preferredStoreId =
+        storedStoreId && nextStores.some((store) => store.id === storedStoreId)
+          ? storedStoreId
+          : null;
+      const eligibleStoreId =
+        nextStores.find(
+          (store) => store.orderEligible !== false && store.available !== false,
+        )?.id ??
+        nextStores.find((store) => store.orderEligible !== false)?.id ??
+        null;
+      const firstStoreId = preferredStoreId ?? eligibleStoreId ?? nextStores[0]?.id ?? null;
       setSelectedStoreIdState(firstStoreId);
       if (firstStoreId) void saveStoredStoreId(firstStoreId);
-      else void saveStoredStoreId(null);
       // Catalog/network failures must not wipe a valid restored session.
-      let catalogLoaded = false;
       const nextProducts = await loadCatalog(
         firstStoreId ? { storeId: firstStoreId } : undefined,
-      )
-        .then((rows) => {
-          catalogLoaded = true;
-          return rows;
-        })
-        .catch(() => [] as Product[]);
-      if (catalogLoaded) {
-        runners.catalog.markCompleted(
-          catalogStoreCacheKey(firstStoreId, selectedAddressForBootstrap),
-        );
-      }
+      ).catch(() => [] as Product[]);
       setProducts(nextProducts);
       if (nextProducts.length) {
         const nextMap = { ...productByIdRef.current };
@@ -491,19 +343,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setProductById(nextMap);
       }
       if (!nextProducts.length) {
-        const selectedMeta = firstStoreId
-          ? nextStores.find((store) => store.id === firstStoreId)
-          : null;
         setCatalogError(
-          selectedMeta && selectedMeta.orderEligible === false
-            ? selectedMeta.orderEligibilityReason ||
+          firstStoreId && nextStores.find((store) => store.id === firstStoreId)?.orderEligible === false
+            ? nextStores.find((store) => store.id === firstStoreId)?.orderEligibilityReason ||
                 'This store is not accepting orders right now.'
             : 'Could not load medicines. Pull to refresh or check your connection.',
         );
       }
       setOrderCount(nextOrders.length);
-      applyUnreadCount(notifications.unreadCount ?? 0);
-      if (notificationsLoaded) runners.unread.markCompleted('unread');
+      setUnreadNotificationCount(notifications.unreadCount ?? 0);
       void startCustomerPushSession().catch(() => undefined);
       if (mobile) {
         setAppCurrency(
@@ -513,7 +361,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             'PKR',
           { fromServer: true },
         );
-        mobileConfigRef.current = mobile.config;
         setMobileConfig(mobile.config);
         const nextPayments = mobile.config.paymentMethods?.length
           ? mobile.config.paymentMethods
@@ -529,8 +376,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'express';
         setSelectedDeliveryId(nextDelivery);
       }
-      await refreshSystemCurrency();
-      setCatalogRevision((revision) => revision + 1);
+      try {
+        const systemCurrency = await loadSystemCurrency();
+        setAppCurrency(systemCurrency.currency, { fromServer: true });
+      } catch {
+        // keep mobile-config / cached currency
+      }
+      const realAddresses = nextAddresses.filter((item) => !isPlaceholderAddressId(item.id));
+      if (realAddresses.length) {
+        setAddresses(realAddresses);
+        setSelectedAddressId((prev) =>
+          realAddresses.some((item) => item.id === prev) ? prev : realAddresses[0].id,
+        );
+      } else {
+        setAddresses([]);
+        setSelectedAddressId('');
+      }
       setCatalogStatus('ready');
       setAuthStatus('signedIn');
       // FCM token register is best-effort; inbox/Activity Center remains primary.
@@ -542,7 +403,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setCatalogError(error instanceof Error ? error.message : 'Could not load medicines');
       throw error;
     }
-  }, [applyUnreadCount, refreshSystemCurrency, runners]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -668,78 +529,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setProducts([]);
     setProductById({});
     setStores([]);
-    storesRef.current = [];
-    catalogTaskIdRef.current += 1;
     setSelectedStoreIdState(null);
-    selectedStoreIdRef.current = null;
-    eligibilityAddressKeyRef.current = '';
-    productsRef.current = [];
     void saveStoredStoreId(null);
     setOrderCount(0);
     setQuote(null);
     setCart([]);
-    cartRef.current = [];
     setFavorites([]);
     setFavoritesStatus('idle');
     setFavoritesError('');
     pendingCardPaymentRef.current = null;
     setActivePromo(null);
-    mobileConfigRef.current = DEFAULT_MOBILE_CONFIG;
     setMobileConfig(DEFAULT_MOBILE_CONFIG);
     setAddresses([]);
-    addressesRef.current = [];
     setSelectedAddressId('');
-    selectedAddressIdRef.current = '';
-    eligibilityAddressKeyRef.current = '';
-    addressRefreshTriggeredKeyRef.current = '';
     setSelectedDeliveryId('express');
-    selectedDeliveryIdRef.current = 'express';
     setPrescriptionNumber(null);
     setQuoteError('');
     setStoreSwitchMessage('');
     setSelectedPaymentId(FALLBACK_PAYMENTS[0]?.id ?? 'cod');
     setLastOrder(null);
-    applyUnreadCount(0);
-    runners.catalog.clearCompleted();
-    runners.unread.clearCompleted();
-    runners.nearby.clearCompleted();
+    setUnreadNotificationCount(0);
     setCatalogStatus('ready');
     setCatalogError('');
     setCheckoutPlan(null);
     setConfirmSplit(false);
     setNearbyStores([]);
     setNearbyMessage(null);
-    setNearbyLoading(false);
-    setNearbyCoverageKey('');
-  }, [applyUnreadCount, runners, user?.id]);
+  }, [user?.id]);
 
   const refreshUnreadNotifications = useCallback(async (knownCount?: number) => {
     if (typeof knownCount === 'number') {
-      applyUnreadCount(knownCount);
-      runners.unread.markCompleted('unread');
+      setUnreadNotificationCount(knownCount);
       return knownCount;
     }
     if (!hasCustomerSession()) {
-      applyUnreadCount(0);
+      setUnreadNotificationCount(0);
       return 0;
     }
     try {
-      const result = await runners.unread.run(
-        'unread',
-        async () => {
-          const payload = await loadNotifications();
-          const count = payload.unreadCount ?? 0;
-          applyUnreadCount(count);
-          return count;
-        },
-        { maxAgeMs: UNREAD_FRESHNESS_MS },
-      );
-      return result.executed ? result.value : unreadCountRef.current;
+      const payload = await loadNotifications();
+      const count = payload.unreadCount ?? 0;
+      setUnreadNotificationCount(count);
+      return count;
     } catch {
       // Keep last known count; home will retry on next focus.
-      return unreadCountRef.current;
+      let retained = 0;
+      setUnreadNotificationCount((prev) => {
+        retained = prev;
+        return prev;
+      });
+      return retained;
     }
-  }, [applyUnreadCount, runners]);
+  }, []);
 
   const [cartReady, setCartReady] = useState(false);
 
@@ -771,43 +612,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    let interval: ReturnType<typeof setInterval> | null = null;
-    const stopPolling = () => {
-      if (interval !== null) {
-        clearInterval(interval);
-        interval = null;
+    const refreshCurrency = async () => {
+      try {
+        const payload = await loadSystemCurrency();
+        if (cancelled) return;
+        setAppCurrency(payload.currency, { fromServer: true });
+      } catch {
+        // Keep last known / cached value when offline.
       }
-    };
-    const startPolling = () => {
-      if (interval !== null) return;
-      interval = setInterval(() => {
-        void refreshSystemCurrency();
-      }, CURRENCY_POLL_INTERVAL_MS);
     };
     void (async () => {
       await hydrateCurrencyFromCache();
       if (cancelled) return;
-      await refreshSystemCurrency();
+      await refreshCurrency();
     })();
-    if (AppState.currentState !== 'background') startPolling();
+    const interval = setInterval(() => {
+      void refreshCurrency();
+    }, 15_000);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        startPolling();
-        void refreshSystemCurrency();
+        void refreshCurrency();
         if (hasCustomerSession()) {
           void refreshUnreadNotifications();
           void startCustomerPushSession().catch(() => undefined);
         }
-      } else {
-        stopPolling();
       }
     });
     return () => {
       cancelled = true;
-      stopPolling();
+      clearInterval(interval);
       sub.remove();
     };
-  }, [refreshSystemCurrency, refreshUnreadNotifications]);
+  }, [refreshUnreadNotifications]);
 
   const rememberProducts = useCallback((rows: Product[]) => {
     if (!rows.length) return;
@@ -829,20 +665,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const known = productByIdRef.current;
       const missing = items
         .map((item) => item.productId)
-        .filter(
-          (productId) => !known[productId] && !hydratingProductIdsRef.current.has(productId),
-        );
+        .filter((productId) => !known[productId]);
       if (!missing.length) return;
-      for (const productId of missing) hydratingProductIdsRef.current.add(productId);
-      try {
-        const fetched = await Promise.all(
-          missing.map((productId) => loadProduct(productId).catch(() => null)),
-        );
-        const rows = fetched.filter((product): product is Product => Boolean(product));
-        if (rows.length) rememberProducts(rows);
-      } finally {
-        for (const productId of missing) hydratingProductIdsRef.current.delete(productId);
-      }
+      const fetched = await Promise.all(
+        missing.map((productId) => loadProduct(productId).catch(() => null)),
+      );
+      const rows = fetched.filter((product): product is Product => Boolean(product));
+      if (rows.length) rememberProducts(rows);
     },
     [rememberProducts],
   );
@@ -852,166 +681,87 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void hydrateCartProducts(cart);
   }, [cart, hydrateCartProducts]);
 
-  const refreshCatalog = useCallback(async (options?: { force?: boolean }) => {
-    const requestedStoreId = selectedStoreIdRef.current;
-    const requestedAddress =
-      addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-    // Address-triggered refreshes must never be satisfied by a cached result
-    // from an earlier visit to the same address (state currently reflects the
-    // previous address) and must not join a task that is being superseded.
-    const forceKey =
-      options?.force === true ? `|force:${++catalogForceNonceRef.current}` : '';
+  const refreshCatalog = useCallback(async () => {
     try {
-      await runners.catalog.run(
-        `${catalogStoreCacheKey(requestedStoreId, requestedAddress)}${forceKey}`,
-        async () => {
-          const requestId = ++catalogTaskIdRef.current;
-          const ensureCurrent = () => {
-            if (requestId !== catalogTaskIdRef.current) throw new CatalogRefreshSuperseded();
-          };
-          try {
-            const nextAddresses = await loadMyAddresses().catch(() => null);
-            ensureCurrent();
-            if (nextAddresses) {
-              const realAddresses = nextAddresses.filter(
-                (item) => !isPlaceholderAddressId(item.id),
-              );
-              const currentSelected = selectedAddressIdRef.current;
-              const nextSelectedId = realAddresses.some((item) => item.id === currentSelected)
-                ? currentSelected
-                : realAddresses[0]?.id ?? '';
-              addressesRef.current = realAddresses;
-              selectedAddressIdRef.current = nextSelectedId;
-              setAddresses(realAddresses);
-              setSelectedAddressId(nextSelectedId);
-            }
-            const selectedAddress =
-              addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-            const [nextStores, nextOrders, mobile] = await Promise.all([
-              loadStores(storeQueryForAddress(selectedAddress)).catch(
-                () => [] as Pharmacy[],
-              ),
-              loadMyOrders().catch(() => [] as Awaited<ReturnType<typeof loadMyOrders>>),
-              loadMobileConfig().catch(() => null),
-            ]);
-            ensureCurrent();
-            storesRef.current = nextStores;
-            eligibilityAddressKeyRef.current = addressRefreshKey(selectedAddress);
-            setStores(nextStores);
-            const currentSelection = selectedStoreIdRef.current;
-            const refreshRadiusKm =
-              mobile?.config?.deliveryRadiusKm ?? mobileConfigRef.current.deliveryRadiusKm;
-            const storeId = pickStoreForAddress(nextStores, {
-              currentId: currentSelection,
-              preferredId: requestedStoreId,
-              deliveryRadiusKm: refreshRadiusKm,
-            });
-            // Out-of-range/undeliverable stores are never kept selected for checkout.
-            if (storeId !== currentSelection) {
-              // An address-triggered auto-selection supersedes any in-flight manual switch.
-              storeSelectionTokenRef.current += 1;
-              activeStoreSelectionRef.current = null;
-              selectedStoreIdRef.current = storeId;
-              setSelectedStoreIdState(storeId);
-              if (storeId) void saveStoredStoreId(storeId);
-              else void saveStoredStoreId(null);
-            }
-            const nextProducts = await loadCatalog(storeId ? { storeId } : undefined);
-            ensureCurrent();
-            setProducts(nextProducts);
-            rememberProducts(nextProducts);
-            setOrderCount(nextOrders.length);
-            if (mobile) {
-              setAppCurrency(
-                mobile.config.currencyConfig ??
-                  mobile.config.currencyCode ??
-                  mobile.config.currency ??
-                  'PKR',
-                { fromServer: true },
-              );
-              mobileConfigRef.current = mobile.config;
-              setMobileConfig(mobile.config);
-            }
-            await refreshSystemCurrency();
-            ensureCurrent();
-            setCatalogStatus('ready');
-            const selectedMeta = storeId ? nextStores.find((store) => store.id === storeId) : null;
-            if (selectedMeta && selectedMeta.orderEligible === false) {
-              setCatalogError(
-                selectedMeta.orderEligibilityReason || 'This store is not accepting orders right now.',
-              );
-            } else {
-              setCatalogError('');
-            }
-            // Keep multi-store cart lines that are not in the focused store catalog.
-            // Only drop lines that map to this catalog and are confirmed out of stock.
-            const dropUnavailable = (prev: CartItem[]) =>
-              prev.filter((item) => {
-                const match = nextProducts.find((product) => product.id === item.productId);
-                if (!match) return true;
-                return match.inStock;
-              });
-            const keptCart = dropUnavailable(cartRef.current);
-            setCart((prev) => {
-              const next = dropUnavailable(prev);
-              return next.length === prev.length ? prev : next;
-            });
-            if (keptCart.length) void hydrateCartProducts(keptCart);
-            setCatalogRevision((revision) => revision + 1);
-          } catch (error: unknown) {
-            if (error instanceof CatalogRefreshSuperseded) throw error;
-            // A superseded refresh/failure must never overwrite the active task's state.
-            if (requestId !== catalogTaskIdRef.current) throw new CatalogRefreshSuperseded();
-            setCatalogStatus('error');
-            setCatalogError(error instanceof Error ? error.message : 'Could not refresh medicines');
-            throw error;
-          }
-        },
-        { maxAgeMs: CATALOG_FRESHNESS_MS, force: options?.force === true },
-      );
-    } catch {
-      // Error state is applied inside the task; callers fire-and-forget.
+      const [nextStores, nextOrders, mobile, nextAddresses] = await Promise.all([
+        loadStores().catch(() => [] as Pharmacy[]),
+        loadMyOrders().catch(() => [] as Awaited<ReturnType<typeof loadMyOrders>>),
+        loadMobileConfig().catch(() => null),
+        loadMyAddresses().catch(() => null),
+      ]);
+      setStores(nextStores);
+      const storeId =
+        selectedStoreId && nextStores.some((store) => store.id === selectedStoreId)
+          ? selectedStoreId
+          : nextStores.find(
+              (store) => store.orderEligible !== false && store.available !== false,
+            )?.id ??
+            nextStores.find((store) => store.orderEligible !== false)?.id ??
+            nextStores[0]?.id ??
+            null;
+      // Refreshing must not silently remap the shopping store when the prior
+      // selection disappeared — only fall back if the stored id is gone.
+      if (storeId !== selectedStoreId) {
+        setSelectedStoreIdState(storeId);
+        if (storeId) void saveStoredStoreId(storeId);
+      }
+      const nextProducts = await loadCatalog(storeId ? { storeId } : undefined);
+      setProducts(nextProducts);
+      rememberProducts(nextProducts);
+      setOrderCount(nextOrders.length);
+      if (mobile) {
+        setAppCurrency(
+          mobile.config.currencyConfig ??
+            mobile.config.currencyCode ??
+            mobile.config.currency ??
+            'PKR',
+          { fromServer: true },
+        );
+        setMobileConfig(mobile.config);
+      }
+      try {
+        const systemCurrency = await loadSystemCurrency();
+        setAppCurrency(systemCurrency.currency, { fromServer: true });
+      } catch {
+        // keep last known currency from mobile-config / cache
+      }
+      if (nextAddresses?.length) {
+        setAddresses(nextAddresses);
+        setSelectedAddressId((prev) =>
+          nextAddresses.some((item) => item.id === prev) ? prev : nextAddresses[0].id,
+        );
+      }
+      setCatalogStatus('ready');
+      const selectedMeta = storeId ? nextStores.find((store) => store.id === storeId) : null;
+      if (selectedMeta && selectedMeta.orderEligible === false) {
+        setCatalogError(
+          selectedMeta.orderEligibilityReason || 'This store is not accepting orders right now.',
+        );
+      } else {
+        setCatalogError('');
+      }
+      // Keep multi-store cart lines that are not in the focused store catalog.
+      // Only drop lines that map to this catalog and are confirmed out of stock.
+      let keptCart: CartItem[] = [];
+      setCart((prev) => {
+        keptCart = prev.filter((item) => {
+          const match = nextProducts.find((product) => product.id === item.productId);
+          if (!match) return true;
+          return match.inStock;
+        });
+        return keptCart;
+      });
+      void hydrateCartProducts(keptCart);
+    } catch (error: unknown) {
+      setCatalogStatus('error');
+      setCatalogError(error instanceof Error ? error.message : 'Could not refresh medicines');
     }
-  }, [hydrateCartProducts, rememberProducts, refreshSystemCurrency, runners]);
+  }, [hydrateCartProducts, rememberProducts, selectedStoreId]);
 
   const selectStoreForCheckout = useCallback(async (id: string) => {
-    const selectedAddressForEligibility =
-      addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-    const requestedAddressKey = addressRefreshKey(selectedAddressForEligibility);
-    const currentAddressKey = () => {
-      const latest =
-        addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-      return addressRefreshKey(latest);
-    };
-    const cachedTarget = storesRef.current.find((store) => store.id === id) ?? null;
-    const eligibilityIsCurrent =
-      Boolean(cachedTarget) && eligibilityAddressKeyRef.current === requestedAddressKey;
-    // Re-check eligibility when the address changed before catalog refresh finished
-    // (or when the store is not in the cached catalog).
-    const target = eligibilityIsCurrent && cachedTarget
-      ? cachedTarget
-      : await loadStore(id, storeQueryForAddress(selectedAddressForEligibility));
-    if (currentAddressKey() !== requestedAddressKey) {
-      throw new Error(
-        'Delivery address changed. Rechecking pharmacy eligibility for the new address.',
-      );
-    }
-    const blockedReason = storeDeliveryBlockReason(
-      target,
-      mobileConfigRef.current.deliveryRadiusKm,
-    );
-    if (blockedReason) {
-      throw new Error(blockedReason);
-    }
-    const token = ++storeSelectionTokenRef.current;
-    // A manual store switch owns the catalog transition; abort any in-flight
-    // refreshCatalog task so it cannot overwrite the chosen store's catalog.
-    catalogTaskIdRef.current += 1;
-    activeStoreSelectionRef.current = token;
-    const previousStoreId = selectedStoreIdRef.current;
-    const previousCart = cartRef.current;
+    const previousStoreId = selectedStoreId;
+    const previousCart = cart;
     const previousProducts = Object.values(productByIdRef.current);
-    selectedStoreIdRef.current = id;
     setSelectedStoreIdState(id);
     void saveStoredStoreId(id);
     setActivePromo(null);
@@ -1019,22 +769,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setStoreSwitchMessage('');
     try {
       const nextProducts = await loadCatalog({ storeId: id });
-      if (activeStoreSelectionRef.current === token) {
-        activeStoreSelectionRef.current = null;
-      }
-      if (currentAddressKey() !== requestedAddressKey) {
-        // The address-change refresh owns selection/catalog state for the new address.
-        throw new Error(
-          'Delivery address changed. Rechecking pharmacy eligibility for the new address.',
-        );
-      }
-      if (token !== storeSelectionTokenRef.current) {
-        // A newer store selection or preferred pharmacy took over; never overwrite it.
-        return { remapped: cartRef.current, products: productsRef.current };
-      }
       const { remapped, dropped } = remapCartToStoreCatalog(
         previousCart,
-        previousProducts.length ? previousProducts : productsRef.current,
+        previousProducts.length ? previousProducts : products,
         nextProducts,
       );
       setProducts(nextProducts);
@@ -1049,26 +786,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setCatalogStatus('ready');
       setCatalogError('');
-      setCatalogRevision((revision) => revision + 1);
       return { remapped, products: nextProducts };
     } catch (error: unknown) {
-      if (activeStoreSelectionRef.current === token) {
-        activeStoreSelectionRef.current = null;
-        // Only roll back when no newer selection took over and the address is unchanged.
-        if (
-          token === storeSelectionTokenRef.current &&
-          currentAddressKey() === requestedAddressKey
-        ) {
-          setCatalogStatus('error');
-          setCatalogError(error instanceof Error ? error.message : 'Could not load store products');
-          selectedStoreIdRef.current = previousStoreId;
-          setSelectedStoreIdState(previousStoreId);
-          void saveStoredStoreId(previousStoreId);
-        }
+      setCatalogStatus('error');
+      setCatalogError(error instanceof Error ? error.message : 'Could not load store products');
+      if (previousStoreId) {
+        setSelectedStoreIdState(previousStoreId);
+        void saveStoredStoreId(previousStoreId);
       }
       throw error;
     }
-  }, [rememberProducts]);
+  }, [cart, products, rememberProducts, selectedStoreId]);
 
   const setSelectedStoreId = useCallback(
     (id: string) => {
@@ -1078,57 +806,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const preferCheckoutStoreId = useCallback((id: string) => {
-    const addressForEligibility =
-      addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-    const requestedAddressKey = addressRefreshKey(addressForEligibility);
-    const baseToken = storeSelectionTokenRef.current;
-    const apply = (target: Pharmacy) => {
-      // Ignore a stale response when a newer selection/preference started since.
-      if (storeSelectionTokenRef.current !== baseToken) return;
-      const latestAddress =
-        addressesRef.current.find((item) => item.id === selectedAddressIdRef.current) ?? null;
-      if (addressRefreshKey(latestAddress) !== requestedAddressKey) return;
-      if (storeDeliveryBlockReason(target, mobileConfigRef.current.deliveryRadiusKm)) return;
-      // This preference supersedes any in-flight store switch.
-      storeSelectionTokenRef.current += 1;
-      if (activeStoreSelectionRef.current !== null) {
-        activeStoreSelectionRef.current = null;
-        setCatalogStatus('ready');
-        setCatalogError('');
-      }
-      selectedStoreIdRef.current = id;
-      setSelectedStoreIdState(id);
-      void saveStoredStoreId(id);
-    };
-    const cached = storesRef.current.find((store) => store.id === id) ?? null;
-    if (cached && eligibilityAddressKeyRef.current === requestedAddressKey) {
-      apply(cached);
-      return;
-    }
-    void loadStore(id, storeQueryForAddress(addressForEligibility))
-      .then(apply)
-      .catch(() => undefined);
+    setSelectedStoreIdState(id);
+    void saveStoredStoreId(id);
   }, []);
 
   // Mid-request 401 clears Keychain in api.ts â€” mirror that into React so AuthNavigator becomes reachable.
   useEffect(() => {
     setSessionInvalidatedListener(() => {
-      const pending = pendingCheckoutForSessionInvalidation({
-        signedIn: authStatusRef.current === 'signedIn',
-        state: navigationRef.getRootState(),
-        storeId: selectedStoreIdRef.current,
+      setAuthStatus((prev) => {
+        // Persist checkout resume intent before flipping to AuthNavigator.
+        if (prev === 'signedIn') {
+          const pending: PendingCheckout = { action: 'checkout', storeId: selectedStoreId };
+          setPendingCheckout(pending);
+          void savePendingCheckout(pending);
+        }
+        return 'signedOut';
       });
-      // Only Checkout/address-completion 401s persist a resume intent. Unrelated
-      // authenticated requests must fall back to the normal signed-in landing route.
-      if (pending) {
-        setPendingCheckout(pending);
-        void savePendingCheckout(pending);
-      }
-      setAuthStatus('signedOut');
       setUser(null);
     });
     return () => setSessionInvalidatedListener(null);
-  }, [setAuthStatus]);
+  }, [selectedStoreId]);
 
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
 
@@ -1144,34 +841,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const discount = activePromo?.discount ?? quote?.discount ?? 0;
   const total = quote ? quote.total : Math.max(0, subtotal - discount);
 
-  // Derive primitive quote inputs so product/cart object identity churn alone
-  // never re-triggers planCheckout.
-  const activePromoCode = activePromo?.code ?? '';
-  const cartIsEmpty = cart.length === 0;
-  const cartSignature = useMemo(() => cartItemsSignature(cart), [cart]);
-  const quoteState = useMemo(
-    () =>
-      resolveCartQuoteState(
-        cart,
-        (productId) => productById[productId] ?? products.find((entry) => entry.id === productId),
-      ),
-    [cart, productById, products],
-  );
-  const quoteMissingKey = quoteState.missingProductIds.join('|');
-  const quoteNeedsRx = quoteState.needsPrescription;
-
   useEffect(() => {
-    if (quotedAddressKeyRef.current !== selectedAddressKey) {
-      // Never display or allow paying against a quote from a previous or edited
-      // address, even while the catalog/store refresh is still in progress.
-      quotedAddressKeyRef.current = selectedAddressKey;
-      setQuote(null);
-      setCheckoutPlan(null);
-      setQuoteError('');
-    }
-    if (authStatus !== 'signedIn' || catalogStatus !== 'ready' || cartIsEmpty) {
+    if (authStatus !== 'signedIn' || catalogStatus !== 'ready' || cart.length === 0) {
       if (authStatus !== 'signedIn') setQuote(null);
-      if (cartIsEmpty) {
+      if (cart.length === 0) {
         setQuote(null);
         setQuoteError('');
         setCheckoutPlan(null);
@@ -1184,8 +857,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setQuoteError('Add a delivery address to see charges');
       return;
     }
-    if (quoteMissingKey) {
-      void hydrateCartProducts(cartRef.current);
+    const lines = cart
+      .map((item) => ({
+        product: productById[item.productId] ?? products.find((entry) => entry.id === item.productId),
+        quantity: item.quantity,
+      }))
+      .filter((line): line is { product: Product; quantity: number } => Boolean(line.product?.storeId));
+    if (lines.length !== cart.length) {
+      void hydrateCartProducts(cart);
       setQuote(null);
       setCheckoutPlan(null);
       setQuoteError(
@@ -1197,10 +876,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let cancel = false;
     void planCheckout({
       deliveryType: selectedDeliveryId,
-      promoCode: activePromoCode || undefined,
+      promoCode: activePromo?.code,
       prescriptionNumber: prescriptionNumber || undefined,
       addressId: selectedDeliveryId === 'pickup' ? undefined : selectedAddressId || undefined,
-      items: cartRef.current.map((item) => ({ productId: item.productId, quantity: item.quantity })),
+      items: lines.map((line) => ({ productId: line.product.id, quantity: line.quantity })),
     })
       .then((plan) => {
         if (cancel) return;
@@ -1210,6 +889,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setQuote(null);
           return;
         }
+        const needsRx = lines.some((line) => Boolean(line.product.rxRequired));
         setQuote({
           productSubtotal: plan.stores.reduce((sum, row) => sum + row.productSubtotal, 0),
           deliveryCharge: plan.stores.reduce((sum, row) => sum + row.deliveryCharge, 0),
@@ -1219,10 +899,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           total: plan.combinedTotal,
           etaMinutes: first.etaMinutes,
           storeName: plan.stores.map((row) => row.storeName).join(' + '),
-          requiresPrescription: quoteNeedsRx,
+          requiresPrescription: needsRx,
         } as ChargeQuote);
         setQuoteError(
-          quoteNeedsRx && !prescriptionNumber
+          needsRx && !prescriptionNumber
             ? 'A verified prescription is required for one or more medicines in your cart.'
             : plan.split
               ? plan.message ?? ''
@@ -1241,19 +921,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancel = true;
     };
   }, [
-    authStatus,
-    catalogStatus,
-    cartIsEmpty,
-    cartSignature,
+    cart,
+    products,
+    productById,
     hydrateCartProducts,
     selectedDeliveryId,
     selectedAddressId,
-    selectedAddressKey,
-    activePromoCode,
+    catalogStatus,
+    activePromo,
     prescriptionNumber,
-    quoteMissingKey,
-    quoteNeedsRx,
-    catalogRevision,
+    authStatus,
   ]);
 
   const addToCart = useCallback(
@@ -1409,77 +1086,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCart(items);
   }, []);
 
-  const refreshNearbyStores = useCallback(async (options?: { force?: boolean }) => {
-    const deliveryType = selectedDeliveryIdRef.current;
-    const address = addressesRef.current.find((item) => item.id === selectedAddressIdRef.current);
-    if (!address || deliveryType === 'pickup') {
-      // Invalidate any in-flight response for the previous address/type.
-      nearbyRequestId.current += 1;
+  const refreshNearbyStores = useCallback(async () => {
+    const address = addresses.find((item) => item.id === selectedAddressId);
+    if (!address || selectedDeliveryId === 'pickup') {
       setNearbyStores([]);
       setNearbyMessage(null);
       setNearbyLoading(false);
-      setNearbyCoverageKey('');
       return;
     }
-    const coverageKey = `${deliveryType}|${addressRefreshKey(address)}`;
-    const skus = cartRef.current
+    const requestId = ++nearbyRequestId.current;
+    setNearbyLoading(true);
+    setNearbyMessage(null);
+    const skus = cart
       .map((item) => {
         const product =
           productByIdRef.current[item.productId] ??
-          productsRef.current.find((entry) => entry.id === item.productId);
+          products.find((entry) => entry.id === item.productId);
         return product?.sku ? { sku: product.sku, quantity: item.quantity } : null;
       })
       .filter((row): row is { sku: string; quantity: number } => Boolean(row));
-    const requestKey = buildNearbyRequestKey({ address, deliveryType, skus });
-    if (nearbyLastKeyRef.current !== requestKey) {
-      nearbyLastKeyRef.current = requestKey;
-      runners.nearby.clearCompleted();
-    }
-    const requestId = ++nearbyRequestId.current;
-    const hasFreshResult =
-      !options?.force && runners.nearby.getFresh(requestKey, NEARBY_FRESHNESS_MS) !== undefined;
-    if (!hasFreshResult) {
-      setNearbyLoading(true);
-      setNearbyMessage(null);
-      setNearbyCoverageKey('');
-    }
     try {
-      const { value } = await runners.nearby.run(
-        requestKey,
-        () => loadNearbyStores({ address, deliveryType, skus }),
-        { maxAgeMs: NEARBY_FRESHNESS_MS, force: options?.force },
-      );
+      const result = await loadNearbyStores({
+        address,
+        deliveryType: selectedDeliveryId,
+        skus,
+      });
       if (requestId !== nearbyRequestId.current) return;
-      setNearbyStores(value.stores);
-      setNearbyMessage(value.message);
-      setNearbyCoverageKey(coverageKey);
-      setNearbyLoading(false);
+      setNearbyStores(result.stores);
+      setNearbyMessage(result.message);
     } catch (error) {
       if (requestId !== nearbyRequestId.current) return;
-      runners.nearby.clearCompleted();
       setNearbyStores([]);
-      setNearbyCoverageKey('');
       const detail = error instanceof Error ? error.message : '';
       setNearbyMessage(
         detail && !/timeout|network request failed/i.test(detail)
           ? detail
           : 'Could not check delivery coverage. Try again.',
       );
-      setNearbyLoading(false);
+    } finally {
+      if (requestId === nearbyRequestId.current) {
+        setNearbyLoading(false);
+      }
     }
-  }, [runners]);
-
-  // When the selected delivery address changes (selection, creation, edit,
-  // delete or default), recompute store eligibility and nearby coverage.
-  // Dedupe on the last triggered key (not the last completed load) so a quick
-  // A -> B -> A edit still forces a fresh check for A.
-  useEffect(() => {
-    if (authStatus !== 'signedIn') return;
-    if (addressRefreshTriggeredKeyRef.current === selectedAddressKey) return;
-    addressRefreshTriggeredKeyRef.current = selectedAddressKey;
-    void refreshNearbyStores({ force: true });
-    void refreshCatalog({ force: true });
-  }, [authStatus, selectedAddressKey, refreshCatalog, refreshNearbyStores]);
+  }, [addresses, selectedAddressId, selectedDeliveryId, cart, products]);
 
   const refreshCheckoutPlan = useCallback(async () => {
     if (authStatus !== 'signedIn' || cart.length === 0) {
@@ -1601,10 +1250,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Selected delivery address was not found');
       }
       if (!isPickup && address) {
-        if (!isAddressComplete(address)) {
-          throw new Error(
-            `Complete address details before paying: ${missingAddressFields(address).join(', ')}.`,
-          );
+        const pinCheck = validateCheckoutCityMatchesPin(normalizeCheckoutAddressCoords(address));
+        if (!pinCheck.ok) {
+          throw new Error(pinCheck.message);
         }
       }
       const paymentLabel = payment.label;

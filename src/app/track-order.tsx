@@ -148,20 +148,10 @@ export default function TrackOrderScreen() {
         tracking?.activities,
         tracking?.createdAt,
         tracking?.deliveredAt,
-        tracking?.deliveryType,
       ),
     [tracking],
   );
   const activeIndex = Math.max(0, steps.findIndex((step) => !step.completed));
-  const isPickup = tracking?.deliveryType === 'pickup';
-  const pickupGuidance =
-    tracking?.status === 'collected' || tracking?.status === 'delivered'
-      ? 'Order collected. Thank you!'
-      : tracking?.status === 'cancelled'
-        ? 'This pickup order was cancelled.'
-        : tracking?.status === 'ready_for_pickup'
-          ? `Your order is ready. Collect it from ${tracking.store?.name || 'the pharmacy'}.`
-          : 'The pharmacy is preparing your pickup order. We will update this screen when it is ready.';
   const freshness =
     tracking?.rider?.freshness ||
     (tracking?.rider
@@ -247,11 +237,9 @@ export default function TrackOrderScreen() {
                   ? 'Loading mapâ€¦'
                   : error ||
                     (!storeHasCoords && !hasLiveRiderCoords && !hasDestinationCoords
-                      ? isPickup
-                        ? 'Pharmacy map location unavailable for this pickup order.'
-                        : freshness === 'stale'
-                          ? 'Rider location is stale, so it is not shown as live on the map.'
-                          : 'Pharmacy map location unavailable. Rider GPS will appear here when fresh.'
+                      ? freshness === 'stale'
+                        ? 'Rider location is stale, so it is not shown as live on the map.'
+                        : 'Pharmacy map location unavailable. Rider GPS will appear here when fresh.'
                       : 'No tracking data')}
               </Text>
               {error && !tracking ? (
@@ -272,82 +260,63 @@ export default function TrackOrderScreen() {
 
           {tracking?.addressLine ? (
             <View style={styles.addressBlock}>
-              <Text style={styles.addressLabel}>{isPickup ? 'Pickup from' : 'Deliver to'}</Text>
+              <Text style={styles.addressLabel}>Deliver to</Text>
               <Text style={styles.addressLine}>{tracking.addressLine}</Text>
               {tracking.recipientName ? (
-                <Text style={styles.addressMeta}>
-                  {isPickup ? `Pickup contact: ${tracking.recipientName}` : tracking.recipientName}
-                </Text>
+                <Text style={styles.addressMeta}>{tracking.recipientName}</Text>
               ) : null}
             </View>
           ) : null}
 
-          {isPickup ? (
-            <View style={styles.riderBar}>
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>P</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.riderName}>Store pickup</Text>
-                <Text style={styles.riderEta}>{pickupGuidance}</Text>
-                <Text style={styles.waiting}>
-                  No rider is assigned for store pickup orders. Collect your order at the pharmacy.
-                </Text>
-              </View>
+          <View style={styles.riderBar}>
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>R</Text>
             </View>
-          ) : (
-            <>
-              <View style={styles.riderBar}>
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>R</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.riderName}>
-                    {riderName ? `${riderName} · Hera Rider` : riderAssigned ? 'Hera Rider assigned' : 'Rider not assigned yet'}
-                  </Text>
-                  {riderVehicle && riderAssigned ? (
-                    <Text style={styles.riderMeta}>Vehicle · {riderVehicle}</Text>
-                  ) : null}
-                  {riderPhone && riderAssigned ? (
-                    <Text style={styles.riderMeta}>{riderPhone}</Text>
-                  ) : null}
-                  <Text style={styles.riderEta}>{etaLabel}</Text>
-                  {riderAssigned ? (
-                    <Text style={styles.stale}>
-                      GPS status: {freshness}
-                      {ageLabel ? ` Â· updated ${ageLabel}` : ''}
-                    </Text>
-                  ) : (
-                    <Text style={styles.waiting}>
-                      You will see rider details here after Admin assigns a delivery rider.
-                    </Text>
-                  )}
-                  {freshness === 'stale' ? (
-                    <Text style={styles.stale}>Stale coordinates are not treated as live tracking.</Text>
-                  ) : null}
-                  {freshness === 'unavailable' && tracking?.rider ? (
-                    <Text style={styles.stale}>No usable rider location yet.</Text>
-                  ) : null}
-                </View>
-              </View>
-              <View style={styles.actionRow}>
-                <PrimaryButton
-                  label="Call rider"
-                  variant="outline"
-                  onPress={onCall}
-                  disabled={!riderAssigned || !riderPhone}
-                  style={{ flex: 1 }}
-                />
-                <PrimaryButton
-                  label="Message rider"
-                  variant="outline"
-                  onPress={onChat}
-                  disabled={!riderAssigned || !orderNumber}
-                  style={{ flex: 1 }}
-                />
-              </View>
-            </>
-          )}
+            <View style={{ flex: 1 }}>
+              <Text style={styles.riderName}>
+                {riderName ? `${riderName} · Hera Rider` : riderAssigned ? 'Hera Rider assigned' : 'Rider not assigned yet'}
+              </Text>
+              {riderVehicle && riderAssigned ? (
+                <Text style={styles.riderMeta}>Vehicle · {riderVehicle}</Text>
+              ) : null}
+              {riderPhone && riderAssigned ? (
+                <Text style={styles.riderMeta}>{riderPhone}</Text>
+              ) : null}
+              <Text style={styles.riderEta}>{etaLabel}</Text>
+              {riderAssigned ? (
+                <Text style={styles.stale}>
+                  GPS status: {freshness}
+                  {ageLabel ? ` Â· updated ${ageLabel}` : ''}
+                </Text>
+              ) : (
+                <Text style={styles.waiting}>
+                  You will see rider details here after Admin assigns a delivery rider.
+                </Text>
+              )}
+              {freshness === 'stale' ? (
+                <Text style={styles.stale}>Stale coordinates are not treated as live tracking.</Text>
+              ) : null}
+              {freshness === 'unavailable' && tracking?.rider ? (
+                <Text style={styles.stale}>No usable rider location yet.</Text>
+              ) : null}
+            </View>
+          </View>
+          <View style={styles.actionRow}>
+            <PrimaryButton
+              label="Call rider"
+              variant="outline"
+              onPress={onCall}
+              disabled={!riderAssigned || !riderPhone}
+              style={{ flex: 1 }}
+            />
+            <PrimaryButton
+              label="Message rider"
+              variant="outline"
+              onPress={onChat}
+              disabled={!riderAssigned || !orderNumber}
+              style={{ flex: 1 }}
+            />
+          </View>
           </GlassCard>
         </Animated.View>
 
@@ -380,7 +349,7 @@ export default function TrackOrderScreen() {
             </Text>
             <Text style={styles.progressLine}>
               Status: {tracking.status.replace(/_/g, ' ')}
-              {!isPickup && tracking.assignmentStatus === 'unassigned'
+              {tracking.assignmentStatus === 'unassigned'
                 ? ' · Rider not assigned yet'
                 : ''}
             </Text>
@@ -388,39 +357,26 @@ export default function TrackOrderScreen() {
               Pickup: {tracking.store?.name || 'Pharmacy'}
               {storeHasCoords ? ' · map pin shown' : ' · pharmacy coordinates unavailable'}
             </Text>
-            {isPickup ? (
-              <>
-                <Text style={styles.progressLine}>
-                  Pickup address: {tracking.addressLine || tracking.store?.address || 'Address on file'}
-                </Text>
-                <Text style={styles.progressLine}>
-                  Collection: No rider needed — collect in store with your order number.
-                </Text>
-              </>
-            ) : (
-              <>
-                <Text style={styles.progressLine}>
-                  Delivery: {tracking.addressLine || 'Address on file'}
-                  {hasDestinationCoords
-                    ? ' · destination pin shown'
-                    : ' · destination coordinates unavailable (address shown as text only)'}
-                </Text>
-                <Text style={styles.progressLine}>
-                  GPS:{' '}
-                  {!tracking.rider
-                    ? 'Waiting for assignment'
-                    : freshness === 'fresh'
-                      ? `Live${ageLabel ? ` · updated ${ageLabel}` : ''}`
-                      : freshness === 'stale'
-                        ? `Stale${ageLabel ? ` · last update ${ageLabel}` : ''} — not shown as live`
-                        : 'Unavailable'}
-                </Text>
-              </>
-            )}
+            <Text style={styles.progressLine}>
+              Delivery: {tracking.addressLine || 'Address on file'}
+              {hasDestinationCoords
+                ? ' · destination pin shown'
+                : ' · destination coordinates unavailable (address shown as text only)'}
+            </Text>
+            <Text style={styles.progressLine}>
+              GPS:{' '}
+              {!tracking.rider
+                ? 'Waiting for assignment'
+                : freshness === 'fresh'
+                  ? `Live${ageLabel ? ` · updated ${ageLabel}` : ''}`
+                  : freshness === 'stale'
+                    ? `Stale${ageLabel ? ` · last update ${ageLabel}` : ''} — not shown as live`
+                    : 'Unavailable'}
+            </Text>
           </GlassCard>
         ) : null}
 
-        <Text style={styles.sectionTitle}>{isPickup ? 'Pickup status' : 'Delivery status'}</Text>
+        <Text style={styles.sectionTitle}>Delivery status</Text>
         <Animated.View entering={FadeInDown.delay(80).duration(320)}>
           <GlassCard intensity="soft" style={styles.timelineCard}>
             <OrderTimeline steps={steps} activeIndex={Math.min(activeIndex, steps.length - 1)} />

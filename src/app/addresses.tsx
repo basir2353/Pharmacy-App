@@ -2,7 +2,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import { router } from '@/navigation/router';
 import type { RootStackParamList } from '@/navigation/types';
 import { useFocusEffect, useRoute, type RouteProp } from '@react-navigation/native';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -18,28 +18,61 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useApp } from '@/context/AppContext';
 import { isAddressComplete, missingAddressFields } from '@/lib/addressComplete';
-import {
-  ADDRESS_REVERSE_NO_RESULTS_MESSAGE,
-  ADDRESS_SEARCH_NO_RESULTS_MESSAGE,
-  classifyAddressLookupError,
-} from '@/lib/addressLookupErrors';
-import {
-  addressToDraft,
-  applyCoordsToDraft,
-  applyPlaceToDraft,
-  buildAddressInput,
-  clearDraftLocation,
-  emptyAddressDraft,
-  placeFromMapResult,
-  validCoordinatePair,
-  type AddressDraft,
-} from '@/lib/addressDraft';
-import { reverseGeocodeAddress, searchAddresses } from '@/lib/api';
+import { reverseGeocodeAddress } from '@/lib/api';
 import { getDeviceLocation } from '@/lib/location';
-import { locationErrorMessage } from '@/lib/locationErrors';
 import { consumePendingAddressMapResult } from '@/lib/pendingAddressMap';
 import { colors, radii, shadows, spacing } from '@/theme';
-import type { Address, GeocodedPlace } from '@/types';
+import type { Address } from '@/types';
+
+type FormState = {
+  label: string;
+  street: string;
+  subCity: string;
+  city: string;
+  landmark: string;
+  phone: string;
+  line: string;
+  state: string;
+  country: string;
+  postalCode: string;
+  latitude: number | null;
+  longitude: number | null;
+  isDefault: boolean;
+};
+
+const emptyForm = (): FormState => ({
+  label: 'Home',
+  street: '',
+  subCity: '',
+  city: '',
+  landmark: '',
+  phone: '',
+  line: '',
+  state: '',
+  country: '',
+  postalCode: '',
+  latitude: null,
+  longitude: null,
+  isDefault: false,
+});
+
+function fromAddress(item: Address): FormState {
+  return {
+    label: item.label || 'Home',
+    street: item.street || '',
+    subCity: item.subCity || '',
+    city: item.city || '',
+    landmark: item.landmark || '',
+    phone: item.phone || '',
+    line: item.line || '',
+    state: item.state || '',
+    country: item.country || '',
+    postalCode: item.postalCode || '',
+    latitude: item.latitude ?? null,
+    longitude: item.longitude ?? null,
+    isDefault: Boolean(item.isDefault),
+  };
+}
 
 export default function AddressesScreen() {
   const insets = useSafeAreaInsets();
@@ -57,36 +90,24 @@ export default function AddressesScreen() {
     setDefaultAddress,
   } = useApp();
 
-  const [form, setForm] = useState<AddressDraft>(emptyAddressDraft);
+  const [form, setForm] = useState<FormState>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<GeocodedPlace[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
-  const [searchRetryToken, setSearchRetryToken] = useState(0);
-  const gpsRequestId = useRef(0);
-
-  const cancelPendingGps = useCallback(() => {
-    gpsRequestId.current += 1;
-    setLocating(false);
-  }, []);
 
   const openComplete = useCallback((item: Address) => {
-    cancelPendingGps();
     setSelectedAddressId(item.id);
     setEditingId(item.id);
-    setForm(addressToDraft(item));
+    setForm(fromAddress(item));
     setInfo(
       missingAddressFields(item).length
         ? `Complete missing: ${missingAddressFields(item).join(', ')}.`
         : 'Review and save this address.',
     );
     setError('');
-  }, [cancelPendingGps, setSelectedAddressId]);
+  }, [setSelectedAddressId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -106,151 +127,63 @@ export default function AddressesScreen() {
         .catch(() => undefined);
       const pending = consumePendingAddressMapResult();
       if (pending) {
-        cancelPendingGps();
-        const place = placeFromMapResult(pending);
-        setForm((prev) =>
-          applyPlaceToDraft(
-            prev.label.trim() ? prev : { ...prev, label: 'Home' },
-            place,
-          ),
-        );
+        setForm((prev) => ({
+          ...prev,
+          label: prev.label || 'Home',
+          street: pending.street || prev.street,
+          subCity: pending.subCity || prev.subCity,
+          city: pending.city || prev.city,
+          state: pending.state || prev.state,
+          country: pending.country || prev.country,
+          postalCode: pending.postalCode || prev.postalCode,
+          line: pending.line || prev.line,
+          latitude: pending.latitude,
+          longitude: pending.longitude,
+        }));
         setInfo('Map location applied. Review details and save.');
         setError('');
       }
       return () => {
         active = false;
       };
-    }, [refreshAddresses, completeId, openComplete, setSelectedAddressId, cancelPendingGps]),
+    }, [refreshAddresses, completeId, openComplete, setSelectedAddressId]),
   );
 
   useEffect(() => {
     const params = route.params;
     if (!params?.fromMap) return;
-    const coords = validCoordinatePair(Number(params.latitude), Number(params.longitude));
-    if (!coords) return;
-    cancelPendingGps();
     setEditingId(null);
-    const fallbackLine = [
-      params.street,
-      params.subCity,
-      params.city,
-      params.state,
-      params.postalCode,
-      params.country,
-    ]
-      .filter(Boolean)
-      .join(', ');
-    const place: GeocodedPlace = {
-      displayName:
-        params.line ||
-        fallbackLine ||
-        `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
-      street: params.street ?? '',
-      subCity: params.subCity ?? '',
-      city: params.city ?? '',
-      state: params.state ?? '',
-      country: params.country ?? '',
-      postalCode: params.postalCode ?? '',
-      latitude: coords.latitude,
-      longitude: coords.longitude,
-    };
-    setForm((prev) =>
-      applyPlaceToDraft(prev.label.trim() ? prev : { ...prev, label: 'Home' }, place),
-    );
+    setForm((prev) => ({
+      ...prev,
+      label: prev.label || 'Home',
+      street: params.street ?? prev.street,
+      subCity: params.subCity ?? prev.subCity,
+      city: params.city ?? prev.city,
+      state: params.state ?? prev.state,
+      country: params.country ?? prev.country,
+      postalCode: params.postalCode ?? prev.postalCode,
+      line: params.line ?? prev.line,
+      latitude: params.latitude != null ? Number(params.latitude) : prev.latitude,
+      longitude: params.longitude != null ? Number(params.longitude) : prev.longitude,
+    }));
     setInfo('Map location applied. Review details and save.');
     setError('');
-  }, [route.params, cancelPendingGps]);
+  }, [route.params]);
 
-  useEffect(
-    () => () => {
-      // Ignore late GPS/reverse-geocode responses after the screen unmounts.
-      gpsRequestId.current += 1;
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      setSearchResults([]);
-      setSearching(false);
-      setSearchError('');
-      return;
-    }
-    let cancelled = false;
-    setSearchResults([]);
-    setSearching(true);
-    setSearchError('');
-    const timer = setTimeout(() => {
-      void searchAddresses(q)
-        .then((places) => {
-          if (!cancelled) setSearchResults(places);
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          setSearchResults([]);
-          setSearchError(classifyAddressLookupError(err, 'search').message);
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false);
-        });
-    }, 450);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [searchQuery, searchRetryToken]);
-
-  const onSelectSearchPlace = (place: GeocodedPlace) => {
-    cancelPendingGps();
-    setForm((prev) => applyPlaceToDraft(prev, place));
-    setSearchQuery('');
-    setSearchResults([]);
-    setSearching(false);
-    setSearchError('');
-    setError('');
-    setInfo('Address selected. Review and complete house/recipient details, then save.');
-  };
-
-  const patch = (next: Partial<AddressDraft>) => {
-    // Typing a location field takes over from any in-flight GPS lookup so a
-    // late GPS response can never overwrite what the customer typed.
-    if (
-      next.street !== undefined ||
-      next.area !== undefined ||
-      next.city !== undefined ||
-      next.state !== undefined ||
-      next.country !== undefined
-    ) {
-      cancelPendingGps();
-    }
-    setForm((prev) => ({ ...prev, ...next }));
-  };
+  const patch = (next: Partial<FormState>) => setForm((prev) => ({ ...prev, ...next }));
 
   const validate = () => {
     if (!form.label.trim()) return 'Enter a label';
-    const area = form.area.trim();
-    const missing = missingAddressFields({
-      id: editingId ?? 'new',
-      label: form.label.trim(),
-      line: form.line.trim(),
-      recipientName: form.recipientName.trim(),
-      houseNo: form.houseNo.trim(),
-      street: form.street.trim(),
-      area,
-      subCity: area,
-      city: form.city.trim(),
-      state: form.state.trim(),
-      country: form.country.trim(),
-      postalCode: form.postalCode.trim(),
-      landmark: form.landmark.trim(),
-      phone: form.phone.trim(),
-      deliveryInstructions: form.deliveryInstructions.trim(),
-      latitude: form.latitude,
-      longitude: form.longitude,
-      isDefault: form.isDefault,
-    });
-    if (missing.length) return `Complete address details: ${missing.join(', ')}.`;
+    if (!form.phone.trim() || form.phone.replace(/\D/g, '').length < 8) {
+      return 'Enter a valid phone number';
+    }
+    if (!form.street.trim() && !form.city.trim() && !form.line.trim()) {
+      return 'Enter a street, area/city, or full address';
+    }
+    if (!form.city.trim()) return 'Enter a city';
+    if (form.latitude == null || form.longitude == null) {
+      return 'Set a map pin with current location or the map picker';
+    }
     return '';
   };
 
@@ -262,12 +195,25 @@ export default function AddressesScreen() {
     }
     setBusy(true);
     setError('');
-    const payload = buildAddressInput(form, { forceDefault: addresses.length === 0 });
+    const payload = {
+      label: form.label.trim(),
+      street: form.street.trim(),
+      subCity: form.subCity.trim(),
+      city: form.city.trim(),
+      state: form.state.trim(),
+      country: form.country.trim(),
+      postalCode: form.postalCode.trim(),
+      landmark: form.landmark.trim(),
+      phone: form.phone.trim(),
+      line: form.line.trim() || undefined,
+      latitude: form.latitude,
+      longitude: form.longitude,
+      isDefault: form.isDefault || addresses.length === 0,
+    };
     const action = editingId ? editAddress(editingId, payload) : addAddress(payload);
     void action
       .then((saved) => {
-        cancelPendingGps();
-        setForm(emptyAddressDraft());
+        setForm(emptyForm());
         setEditingId(null);
         setSelectedAddressId(saved.id);
         setInfo(editingId ? 'Address updated.' : 'Address saved.');
@@ -278,7 +224,7 @@ export default function AddressesScreen() {
         router.back();
       })
       .catch((err: unknown) => {
-        setError(classifyAddressLookupError(err, 'save').message);
+        setError(err instanceof Error ? err.message : 'Could not save address');
       })
       .finally(() => setBusy(false));
   };
@@ -288,7 +234,6 @@ export default function AddressesScreen() {
       openComplete(item);
       return;
     }
-    cancelPendingGps();
     setSelectedAddressId(item.id);
     if (returnTo === 'Checkout') {
       router.replace('/checkout');
@@ -298,50 +243,37 @@ export default function AddressesScreen() {
   };
 
   const onUseCurrentLocation = () => {
-    const requestId = ++gpsRequestId.current;
     setLocating(true);
     setError('');
     setInfo('');
     void getDeviceLocation()
       .then(async (coords) => {
-        if (requestId !== gpsRequestId.current) return;
-        let place: GeocodedPlace | null;
-        try {
-          place = await reverseGeocodeAddress(coords.latitude, coords.longitude);
-        } catch (reverseError: unknown) {
-          if (requestId !== gpsRequestId.current) return;
-          const failure = classifyAddressLookupError(reverseError, 'reverse');
-          if (failure.kind === 'outside_pakistan') {
-            // Outside Pakistan: never keep an invalid pin or stale city text.
-            setForm((prev) => clearDraftLocation(prev));
-          }
-          // Upstream/network failures must not fall back to a successful-looking pin-only capture.
-          throw new Error(failure.message);
-        }
-        if (requestId !== gpsRequestId.current) return;
-        if (place) {
-          const resolvedPlace = place;
-          setForm((prev) => applyPlaceToDraft(prev, resolvedPlace));
-          setInfo('Current location applied. Review and save.');
+        patch({ latitude: coords.latitude, longitude: coords.longitude });
+        const place = await reverseGeocodeAddress(coords.latitude, coords.longitude);
+        if (!place) {
+          setInfo('Location captured. Fill in the address details.');
           return;
         }
-        // Genuine no-match: keep only the pin, never stale city data, and say so clearly.
-        setForm((prev) => applyCoordsToDraft(prev, coords));
-        setInfo(
-          `${ADDRESS_REVERSE_NO_RESULTS_MESSAGE} Pin kept; add or search your street, area and city details.`,
-        );
+        patch({
+          latitude: place.latitude,
+          longitude: place.longitude,
+          street: place.street || form.street,
+          subCity: place.subCity || form.subCity,
+          city: place.city || form.city,
+          state: place.state || form.state,
+          country: place.country || form.country,
+          postalCode: place.postalCode || form.postalCode,
+          line: place.displayName,
+        });
+        setInfo('Current location applied. Review and save.');
       })
       .catch((err: unknown) => {
-        if (requestId !== gpsRequestId.current) return;
-        setError(locationErrorMessage(err));
+        setError(err instanceof Error ? err.message : 'Could not get current location');
       })
-      .finally(() => {
-        if (requestId === gpsRequestId.current) setLocating(false);
-      });
+      .finally(() => setLocating(false));
   };
 
   const openMap = () => {
-    cancelPendingGps();
     const lat = form.latitude ?? undefined;
     const lng = form.longitude ?? undefined;
     const qs = new URLSearchParams();
@@ -349,7 +281,6 @@ export default function AddressesScreen() {
       qs.set('latitude', String(lat));
       qs.set('longitude', String(lng));
     }
-    if (returnTo === 'Checkout') qs.set('returnTo', 'Checkout');
     const suffix = qs.toString() ? `?${qs}` : '';
     router.push(`/addresses/map${suffix}`);
   };
@@ -397,9 +328,8 @@ export default function AddressesScreen() {
                 <View style={styles.cardActions}>
                   <Pressable
                     onPress={() => {
-                      cancelPendingGps();
                       setEditingId(item.id);
-                      setForm(addressToDraft(item));
+                      setForm(fromAddress(item));
                       setInfo('Editing address');
                       setError('');
                     }}
@@ -434,69 +364,6 @@ export default function AddressesScreen() {
 
         <Text style={styles.section}>{editingId ? 'Edit address' : 'Add new address'}</Text>
         <View style={[styles.form, shadows.soft]}>
-          <Text style={styles.fieldLabel}>Search address</Text>
-          <TextInput
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Search area, street, city, or full address"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="words"
-            autoCorrect={false}
-            style={styles.input}
-          />
-          <Text style={styles.hint}>
-            Type an area, street, city or full address and select a result to set its map pin. GPS is
-            not required.
-          </Text>
-          {searching ? (
-            <View style={styles.searchStatus}>
-              <ActivityIndicator color={colors.accentDark} />
-              <Text style={styles.hint}>Searching addresses in Pakistan…</Text>
-            </View>
-          ) : null}
-          {searchError ? (
-            <View style={styles.errorRow}>
-              <Text style={[styles.error, { flex: 1 }]}>{searchError}</Text>
-              <Pressable
-                onPress={() => setSearchRetryToken((value) => value + 1)}
-                disabled={searching}
-              >
-                <Text style={styles.link}>Try again</Text>
-              </Pressable>
-            </View>
-          ) : null}
-          {searchResults.length > 0 ? (
-            <View style={styles.results}>
-              {searchResults.map((place, index) => (
-                <Pressable
-                  key={`${place.latitude},${place.longitude},${index}`}
-                  style={styles.resultRow}
-                  onPress={() => onSelectSearchPlace(place)}
-                >
-                  <Ionicons name="location-outline" size={16} color={colors.accentDark} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.resultTitle}>
-                      {place.displayName ||
-                        [place.street, place.subCity, place.city, place.state, place.country]
-                          .filter(Boolean)
-                          .join(', ') ||
-                        `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`}
-                    </Text>
-                    <Text style={styles.resultMeta}>
-                      {[place.street, place.subCity, place.city, place.state, place.postalCode]
-                        .filter(Boolean)
-                        .join(' · ') || 'Tap to use this location'}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-          {searchQuery.trim().length >= 2 && !searching && !searchError && searchResults.length === 0 ? (
-            <Text style={styles.hint}>{ADDRESS_SEARCH_NO_RESULTS_MESSAGE}</Text>
-          ) : null}
-
           <View style={styles.tools}>
             <Pressable style={styles.toolBtn} onPress={onUseCurrentLocation} disabled={locating || busy}>
               {locating ? (
@@ -513,10 +380,6 @@ export default function AddressesScreen() {
               <Text style={styles.toolText}>Choose on map</Text>
             </Pressable>
           </View>
-          <Text style={styles.hint}>
-            Current location is optional. You can also search or pick the location on the map without
-            granting GPS permission.
-          </Text>
 
           <Text style={styles.fieldLabel}>Label</Text>
           <TextInput
@@ -527,39 +390,20 @@ export default function AddressesScreen() {
             style={styles.input}
           />
 
-          <Text style={styles.fieldLabel}>Recipient name</Text>
-          <TextInput
-            value={form.recipientName}
-            onChangeText={(recipientName) => patch({ recipientName })}
-            placeholder="Who receives this order"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="words"
-            style={styles.input}
-          />
-
-          <Text style={styles.fieldLabel}>House / flat no.</Text>
-          <TextInput
-            value={form.houseNo}
-            onChangeText={(houseNo) => patch({ houseNo })}
-            placeholder="House, flat, or building number"
-            placeholderTextColor={colors.textMuted}
-            style={styles.input}
-          />
-
           <Text style={styles.fieldLabel}>Street</Text>
           <TextInput
             value={form.street}
             onChangeText={(street) => patch({ street })}
-            placeholder="Street name"
+            placeholder="Street and number"
             placeholderTextColor={colors.textMuted}
             style={styles.input}
           />
 
-          <Text style={styles.fieldLabel}>Area / neighbourhood</Text>
+          <Text style={styles.fieldLabel}>Apartment / area</Text>
           <TextInput
-            value={form.area}
-            onChangeText={(area) => patch({ area })}
-            placeholder="Block, sector, or neighbourhood"
+            value={form.subCity}
+            onChangeText={(subCity) => patch({ subCity })}
+            placeholder="Apartment, floor, neighborhood"
             placeholderTextColor={colors.textMuted}
             style={styles.input}
           />
@@ -573,43 +417,10 @@ export default function AddressesScreen() {
             style={styles.input}
           />
 
-          <Text style={styles.fieldLabel}>State / province</Text>
-          <TextInput
-            value={form.state}
-            onChangeText={(state) => patch({ state })}
-            placeholder="e.g. Punjab, Sindh, Islamabad Capital Territory"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="words"
-            style={styles.input}
-          />
-          <Text style={styles.hint}>
-            Punjab, Sindh, Khyber Pakhtunkhwa, Balochistan, Islamabad Capital Territory, Gilgit-Baltistan, or Azad Jammu &amp; Kashmir
-          </Text>
-
-          <Text style={styles.fieldLabel}>Country</Text>
-          <TextInput
-            value={form.country}
-            onChangeText={(country) => patch({ country })}
-            placeholder="Pakistan"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="words"
-            style={styles.input}
-          />
-          <Text style={styles.hint}>Pakistan only</Text>
-
-          <Text style={styles.fieldLabel}>Landmark</Text>
+          <Text style={styles.fieldLabel}>Landmark / delivery instructions</Text>
           <TextInput
             value={form.landmark}
             onChangeText={(landmark) => patch({ landmark })}
-            placeholder="Nearby landmark"
-            placeholderTextColor={colors.textMuted}
-            style={styles.input}
-          />
-
-          <Text style={styles.fieldLabel}>Delivery instructions</Text>
-          <TextInput
-            value={form.deliveryInstructions}
-            onChangeText={(deliveryInstructions) => patch({ deliveryInstructions })}
             placeholder="Gate code, building color, notes for rider"
             placeholderTextColor={colors.textMuted}
             multiline
@@ -620,7 +431,7 @@ export default function AddressesScreen() {
           <TextInput
             value={form.phone}
             onChangeText={(phone) => patch({ phone })}
-            placeholder="Pakistani mobile number"
+            placeholder="Contact phone"
             placeholderTextColor={colors.textMuted}
             keyboardType="phone-pad"
             style={styles.input}
@@ -659,7 +470,7 @@ export default function AddressesScreen() {
             <Pressable
               onPress={() => {
                 setEditingId(null);
-                setForm(emptyAddressDraft());
+                setForm(emptyForm());
                 setInfo('');
               }}
               style={{ marginTop: 8, alignItems: 'center' }}
@@ -730,25 +541,6 @@ const styles = StyleSheet.create({
   cardActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
   link: { color: colors.accentDark, fontWeight: '700', fontSize: 13 },
   form: { backgroundColor: colors.surface, borderRadius: radii.xl, padding: spacing.lg, gap: 8 },
-  searchStatus: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  results: {
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-    backgroundColor: colors.background,
-  },
-  resultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  resultTitle: { color: colors.text, fontSize: 13, fontWeight: '700' },
-  resultMeta: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
   tools: { flexDirection: 'row', gap: 8, marginBottom: 4 },
   toolBtn: {
     flex: 1,
@@ -763,7 +555,6 @@ const styles = StyleSheet.create({
   },
   toolText: { color: colors.accentDark, fontWeight: '700', fontSize: 12 },
   fieldLabel: { marginTop: 4, fontSize: 13, fontWeight: '600', color: colors.textSecondary },
-  hint: { marginTop: -2, fontSize: 12, color: colors.textMuted },
   input: {
     minHeight: 48,
     borderRadius: radii.lg,
@@ -779,5 +570,4 @@ const styles = StyleSheet.create({
   defaultText: { color: colors.text, fontWeight: '600', fontSize: 14 },
   info: { color: colors.accentDark, fontSize: 13, fontWeight: '600' },
   error: { color: colors.danger, fontSize: 13, fontWeight: '600' },
-  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

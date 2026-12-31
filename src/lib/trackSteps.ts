@@ -41,76 +41,8 @@ export function isDeliveredLabel(label: string) {
 }
 
 /**
- * Pickup orders are collected in store and never assigned a rider.
- * Mirrors backend pickup steps: Order confirmed -> Preparing for pickup -> Ready for pickup -> Collected.
- */
-function buildPickupTrackingSteps(
-  status: string,
-  activities: Array<{ label: string; at: string }> | undefined,
-  createdAt?: string,
-  deliveredAt?: string | null,
-): OrderStatusStep[] {
-  const findActivity = (pred: (label: string) => boolean) =>
-    activities?.find((a) => pred(a.label))?.at;
-
-  if (status === 'cancelled') {
-    return [
-      { id: 'placed', title: 'Order placed', timeLabel: formatClock(createdAt), completed: true },
-      {
-        id: 'cancelled',
-        title: 'Cancelled',
-        timeLabel: formatClock(findActivity((l) => /cancel/i.test(l)) || deliveredAt),
-        completed: true,
-      },
-    ];
-  }
-
-  const rank: Record<string, number> = {
-    placed: 1,
-    preparing: 2,
-    ready_for_pickup: 3,
-    collected: 4,
-    delivered: 4,
-    cancelled: 0,
-  };
-  const statusRank = rank[status] ?? 1;
-
-  return [
-    {
-      id: 'confirmed',
-      title: 'Order confirmed',
-      timeLabel: formatClock(
-        createdAt || findActivity((l) => /order placed|order confirmed/i.test(l)),
-      ),
-      completed: statusRank >= 1,
-    },
-    {
-      id: 'packed',
-      title: 'Preparing for pickup',
-      timeLabel: formatClock(findActivity((l) => /prepar/i.test(l))),
-      completed: statusRank >= 2,
-    },
-    {
-      id: 'ready',
-      title: 'Ready for pickup',
-      timeLabel: formatClock(findActivity((l) => /ready for pickup/i.test(l))),
-      completed: statusRank >= 3,
-    },
-    {
-      id: 'collected',
-      title: 'Collected',
-      timeLabel: formatClock(
-        findActivity((l) => /collected/i.test(l)) || (statusRank >= 4 ? deliveredAt : undefined),
-      ),
-      completed: statusRank >= 4,
-    },
-  ];
-}
-
-/**
  * Map backend OrderStatus + assignment + activities to customer-facing timeline steps.
  * Trusts `assignmentStatus` from tracking API when provided.
- * Pickup orders use store-collection steps (no rider / delivery steps).
  */
 export function buildTrackingSteps(
   status: string,
@@ -118,12 +50,7 @@ export function buildTrackingSteps(
   activities: Array<{ label: string; at: string }> | undefined,
   createdAt?: string,
   deliveredAt?: string | null,
-  deliveryType?: string,
 ): OrderStatusStep[] {
-  if (deliveryType === 'pickup') {
-    return buildPickupTrackingSteps(status, activities, createdAt, deliveredAt);
-  }
-
   const positiveAssign = Boolean(activities?.some((a) => isPositiveRiderAssignmentLabel(a.label)));
   const assigned =
     assignmentStatus === 'assigned' || (assignmentStatus !== 'unassigned' && positiveAssign);
