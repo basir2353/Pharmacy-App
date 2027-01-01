@@ -74,6 +74,12 @@ import {
 } from '../lib/checkoutStore';
 import { isAddressComplete, missingAddressFields } from '../lib/addressComplete';
 import {
+  formatCheckoutContactError,
+  hasCheckoutContactErrors,
+  resolveCheckoutContact,
+  validateCheckoutContact,
+} from '../lib/checkoutContact';
+import {
   buildCardPaymentFingerprint,
   newCardPaymentIdempotencyKey,
   shouldReusePendingCardPayment,
@@ -527,7 +533,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           mobile.config.deliveryOptions?.find((option) => option.highlighted)?.id ??
           mobile.config.deliveryOptions?.[0]?.id ??
           'express';
-        setSelectedDeliveryId(nextDelivery);
+        // Keep Store Pickup selected across sign-in/session resume so its contact
+        // fields and store choice are not silently reset to a delivery option.
+        setSelectedDeliveryId((previous) => {
+          const options = mobile.config.deliveryOptions ?? [];
+          if (previous === 'pickup' && options.some((option) => option.id === 'pickup')) {
+            return previous;
+          }
+          return nextDelivery;
+        });
       }
       await refreshSystemCurrency();
       setCatalogRevision((revision) => revision + 1);
@@ -707,6 +721,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCatalogError('');
     setCheckoutPlan(null);
     setConfirmSplit(false);
+    setPickupName('');
+    setPickupPhone('');
     setNearbyStores([]);
     setNearbyMessage(null);
     setNearbyLoading(false);
@@ -1607,6 +1623,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           );
         }
       }
+      const checkoutContact = resolveCheckoutContact({
+        deliveryType: selectedDeliveryId,
+        enteredName: pickupName,
+        enteredPhone: pickupPhone,
+        addressRecipientName: address?.recipientName,
+        addressPhone: address?.phone,
+        profileName: user?.name,
+        profilePhone: user?.phone,
+      });
+      const contactErrors = validateCheckoutContact(checkoutContact, selectedDeliveryId);
+      if (hasCheckoutContactErrors(contactErrors)) {
+        throw new Error(formatCheckoutContactError(contactErrors));
+      }
+      const recipientName = checkoutContact.name;
+      const recipientPhone = checkoutContact.phone;
+      const checkoutAddress =
+        !isPickup && address
+          ? {
+              ...address,
+              recipientName,
+              phone: recipientPhone,
+            }
+          : undefined;
       const paymentLabel = payment.label;
       const wantsCod = isCodPaymentLabel(paymentLabel) || payment.type === 'cod';
       const wantsCard = isSimulatedCardPayment(payment);
@@ -1697,18 +1736,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Select Cash on Delivery, Debit Card, or Credit Card');
       }
 
-      const recipientName =
-        (isPickup ? pickupName.trim() : address?.recipientName?.trim()) || user?.name?.trim() || 'Customer';
-      const recipientPhone =
-        (isPickup ? pickupPhone.trim() : address?.phone?.trim()) || user?.phone?.trim() || '';
-      if (isPickup) {
-        const hasName = Boolean(pickupName.trim() || user?.name?.trim());
-        const hasPhone = Boolean(pickupPhone.trim() || user?.phone?.trim());
-        if (!hasName || !hasPhone) {
-          throw new Error('Enter your name and phone for pickup');
-        }
-      }
-
       const cartFingerprint = checkoutItemsFingerprint(planItems);
       const fingerprint = `${selectedDeliveryId}|${selectedAddressId}|${selectedPaymentId}|${selectedStoreId || ''}|${cartFingerprint}|${activePromo?.code || ''}|${paymentTransactionId || ''}`;
       if (!checkoutIdempotencyRef.current || !checkoutIdempotencyRef.current.startsWith(`${fingerprint}::`)) {
@@ -1729,7 +1756,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           promoCode: activePromo?.code,
           prescriptionNumber: prescriptionNumber || undefined,
           addressId: isPickup ? undefined : selectedAddressId || undefined,
-          address: isPickup ? undefined : address,
+          address: checkoutAddress,
           pickupContact: isPickup ? { recipientName, phone: recipientPhone } : undefined,
           recipientName,
           recipientPhone,

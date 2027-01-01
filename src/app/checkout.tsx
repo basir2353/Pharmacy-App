@@ -1,7 +1,18 @@
 ﻿import Ionicons from 'react-native-vector-icons/Ionicons';
 import { router } from '@/navigation/router';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Dimensions,
+  Keyboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type ScrollViewInstance,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GlassCard } from '@/components/glass';
@@ -14,6 +25,19 @@ import {
   paymentMethodCaption,
 } from '@/lib/customerCleanup';
 import { isAddressComplete, missingAddressFields } from '@/lib/addressComplete';
+import {
+  buildCheckoutContactUiState,
+  formatCheckoutContactError,
+  hasCheckoutContactErrors,
+  normalizeCheckoutSubmissionError,
+  validateCheckoutContact,
+  type CheckoutContactErrors,
+  type CheckoutContactInput,
+} from '@/lib/checkoutContact';
+import {
+  computeCheckoutKeyboardInset,
+  type CheckoutKeyboardMetrics,
+} from '@/lib/checkoutKeyboard';
 import { loadPublishedTestCards } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
 import {
@@ -73,6 +97,14 @@ export default function CheckoutScreen() {
   const deliveryRadiusKm = resolveDeliveryRadiusKm(mobileConfig.deliveryRadiusKm);
   const [processing, setProcessing] = useState(false);
   const [orderError, setOrderError] = useState('');
+  const [contactErrors, setContactErrors] = useState<CheckoutContactErrors>({});
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const focusedInputSectionRef = useRef<'contact' | 'card' | null>(null);
+  const contactCardYRef = useRef(0);
+  const [rootHeight, setRootHeight] = useState(0);
+  const [keyboardMetrics, setKeyboardMetrics] = useState<
+    Omit<CheckoutKeyboardMetrics, 'screenHeight'> | null
+  >(null);
   const [cardholderName, setCardholderName] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [cardExpiry, setCardExpiry] = useState('');
@@ -102,6 +134,23 @@ export default function CheckoutScreen() {
   const isPickup = selectedDeliveryId === 'pickup';
   const canDeliver = Boolean(address?.id) && !isPlaceholderAddressId(address.id);
   const addressReady = !canDeliver || isAddressComplete(address);
+  const contactInput: CheckoutContactInput = {
+    deliveryType: selectedDeliveryId,
+    enteredName: pickupName,
+    enteredPhone: pickupPhone,
+    addressRecipientName: address.recipientName,
+    addressPhone: address.phone,
+    profileName: user?.name,
+    profilePhone: user?.phone,
+  };
+  const contactUi = buildCheckoutContactUiState(contactInput);
+  const contact = contactUi.effective;
+  const clearContactError = (field: keyof CheckoutContactErrors) => {
+    if (!hasCheckoutContactErrors(contactErrors)) return;
+    const next = { ...contactErrors, [field]: undefined };
+    setContactErrors(next);
+    if (!hasCheckoutContactErrors(next)) setOrderError('');
+  };
   const selectedPayment = paymentMethods.find((method) => method.id === selectedPaymentId);
   const needsCardForm = selectedPayment ? isSimulatedCardPayment(selectedPayment) : false;
   // Delivery checkout is only allowed after the current address has a fresh
@@ -215,6 +264,55 @@ export default function CheckoutScreen() {
     };
   }, [needsCardForm]);
 
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
+      setKeyboardMetrics({
+        height: event.endCoordinates.height,
+        screenY: event.endCoordinates.screenY,
+      });
+    });
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardMetrics(null);
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const subscription = Keyboard.addListener('keyboardDidShow', () => {
+      const section = focusedInputSectionRef.current;
+      if (!section) return;
+      if (timer) clearTimeout(timer);
+      // Wait for the keyboard inset padding to resize the scroll viewport, then reveal the focused section.
+      timer = setTimeout(() => {
+        if (section === 'card') {
+          scrollRef.current?.scrollToEnd({ animated: true });
+        } else {
+          scrollRef.current?.scrollTo({
+            y: Math.max(0, contactCardYRef.current - 8),
+            animated: true,
+          });
+        }
+      }, 120);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      subscription.remove();
+    };
+  }, []);
+
+  const keyboardInset = computeCheckoutKeyboardInset({
+    platform: Platform.OS,
+    rootHeight,
+    keyboard: keyboardMetrics
+      ? { ...keyboardMetrics, screenHeight: Dimensions.get('screen').height }
+      : null,
+    safeAreaBottom: insets.bottom,
+  });
+
   const cardReady = useMemo(() => {
     if (!needsCardForm) return true;
     const pan = cardNumber.replace(/\D/g, '');
@@ -249,14 +347,13 @@ export default function CheckoutScreen() {
       setOrderError('Confirm the multi-store split before placing orders');
       return;
     }
-    if (isPickup) {
-      const hasName = Boolean(pickupName.trim() || user?.name?.trim());
-      const hasPhone = Boolean(pickupPhone.trim() || user?.phone?.trim());
-      if (!hasName || !hasPhone) {
-        setOrderError('Enter your name and phone for pickup');
-        return;
-      }
+    const nextContactErrors = validateCheckoutContact(contact, selectedDeliveryId);
+    if (hasCheckoutContactErrors(nextContactErrors)) {
+      setContactErrors(nextContactErrors);
+      setOrderError(formatCheckoutContactError(nextContactErrors));
+      return;
     }
+    setContactErrors({});
     if (coverageBlocksCheckout) {
       setOrderError(coverageBlockMessage);
       return;
@@ -289,56 +386,49 @@ export default function CheckoutScreen() {
         router.replace('/order-success');
       })
       .catch((error: unknown) => {
-        setOrderError(error instanceof Error ? error.message : 'Could not place the order');
+        const normalized = normalizeCheckoutSubmissionError(
+          error instanceof Error ? error.message : '',
+          contactInput,
+        );
+        if (hasCheckoutContactErrors(normalized.errors)) {
+          setContactErrors(normalized.errors);
+        }
+        setOrderError(normalized.message);
       })
       .finally(() => setProcessing(false));
   };
 
   return (
-    <View style={[styles.screen, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <View
+      style={[styles.screen, { paddingBottom: keyboardInset }]}
+      onLayout={(event) => {
+        const nextHeight = event.nativeEvent.layout.height;
+        setRootHeight((current) => (Math.abs(current - nextHeight) > 0.5 ? nextHeight : current));
+      }}
+    >
       <ScreenHeader title="Checkout" />
       <ScrollView
-        style={{ flex: 1 }}
+        ref={scrollRef}
+        style={styles.scroll}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         <Text style={styles.section}>{isPickup ? 'Pickup store' : 'Deliver to'}</Text>
         {isPickup ? (
-          <>
-            <GlassCard intensity="strong" style={styles.card}>
-              <View style={styles.homeIcon}>
-                <Ionicons name="storefront" size={16} color={colors.accentDark} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>{selectedStore?.name ?? 'Selected pharmacy'}</Text>
-                <Text style={styles.cardMeta}>
-                  {selectedStore?.address ?? 'Store address'}
-                  {selectedStore?.openUntil ? ` Ã‚Â· Open until ${selectedStore.openUntil}` : ''}
-                </Text>
-              </View>
-            </GlassCard>
-            <Text style={styles.section}>Pickup contact</Text>
-            <GlassCard intensity="strong" style={[styles.card, styles.cardColumn]}>
-              <Text style={styles.cardMeta}>Name and phone for the pharmacy to verify pickup</Text>
-              <TextInput
-                value={pickupName}
-                onChangeText={setPickupName}
-                placeholder={user?.name?.trim() || 'Your name'}
-                placeholderTextColor={colors.textMuted}
-                style={styles.input}
-                autoCapitalize="words"
-              />
-              <TextInput
-                value={pickupPhone}
-                onChangeText={setPickupPhone}
-                placeholder={user?.phone?.trim() || 'Phone number'}
-                placeholderTextColor={colors.textMuted}
-                style={styles.input}
-                keyboardType="phone-pad"
-              />
-            </GlassCard>
-          </>
+          <GlassCard intensity="strong" style={styles.card}>
+            <View style={styles.homeIcon}>
+              <Ionicons name="storefront" size={16} color={colors.accentDark} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardTitle}>{selectedStore?.name ?? 'Selected pharmacy'}</Text>
+              <Text style={styles.cardMeta}>
+                {selectedStore?.address ?? 'Store address'}
+                {selectedStore?.openUntil ? ` Ã‚Â· Open until ${selectedStore.openUntil}` : ''}
+              </Text>
+            </View>
+          </GlassCard>
         ) : (
           <Pressable
             onPress={() =>
@@ -372,6 +462,55 @@ export default function CheckoutScreen() {
             </GlassCard>
           </Pressable>
         )}
+
+        <Text style={styles.section}>{isPickup ? 'Pickup contact' : 'Contact details'}</Text>
+        <View
+          onLayout={(event) => {
+            contactCardYRef.current = event.nativeEvent.layout.y;
+          }}
+        >
+        <GlassCard intensity="strong" style={[styles.card, styles.cardColumn]}>
+          <Text style={styles.cardMeta}>
+            {isPickup
+              ? 'Name and phone for the pharmacy to verify pickup'
+              : 'Name and phone for the delivery recipient. Leave blank to use your saved details.'}
+          </Text>
+          <Text style={styles.fieldLabel}>Name</Text>
+          <TextInput
+            value={contactUi.nameValue}
+            onChangeText={(value) => {
+              setPickupName(value);
+              clearContactError('name');
+            }}
+            onFocus={() => {
+              focusedInputSectionRef.current = 'contact';
+            }}
+            placeholder={contactUi.namePlaceholder}
+            placeholderTextColor={colors.textMuted}
+            style={[styles.input, contactErrors.name ? styles.inputError : null]}
+            autoCapitalize="words"
+            textContentType="name"
+          />
+          {contactErrors.name ? <Text style={styles.fieldError}>{contactErrors.name}</Text> : null}
+          <Text style={styles.fieldLabel}>Phone Number</Text>
+          <TextInput
+            value={contactUi.phoneValue}
+            onChangeText={(value) => {
+              setPickupPhone(value);
+              clearContactError('phone');
+            }}
+            onFocus={() => {
+              focusedInputSectionRef.current = 'contact';
+            }}
+            placeholder={contactUi.phonePlaceholder}
+            placeholderTextColor={colors.textMuted}
+            style={[styles.input, contactErrors.phone ? styles.inputError : null]}
+            keyboardType="phone-pad"
+            textContentType="telephoneNumber"
+          />
+          {contactErrors.phone ? <Text style={styles.fieldError}>{contactErrors.phone}</Text> : null}
+        </GlassCard>
+        </View>
 
         {!isPickup && addressReady && canDeliver ? (
           <>
@@ -648,6 +787,9 @@ export default function CheckoutScreen() {
               placeholderTextColor={colors.textSecondary}
               value={cardholderName}
               onChangeText={setCardholderName}
+              onFocus={() => {
+                focusedInputSectionRef.current = 'card';
+              }}
               autoCapitalize="words"
             />
             <TextInput
@@ -657,6 +799,9 @@ export default function CheckoutScreen() {
               keyboardType="number-pad"
               value={cardNumber}
               onChangeText={setCardNumber}
+              onFocus={() => {
+                focusedInputSectionRef.current = 'card';
+              }}
             />
             <View style={styles.cardRow}>
               <TextInput
@@ -665,6 +810,9 @@ export default function CheckoutScreen() {
                 placeholderTextColor={colors.textSecondary}
                 value={cardExpiry}
                 onChangeText={setCardExpiry}
+                onFocus={() => {
+                  focusedInputSectionRef.current = 'card';
+                }}
               />
               <TextInput
                 style={[styles.input, { flex: 1 }]}
@@ -674,6 +822,9 @@ export default function CheckoutScreen() {
                 secureTextEntry
                 value={cardCvv}
                 onChangeText={setCardCvv}
+                onFocus={() => {
+                  focusedInputSectionRef.current = 'card';
+                }}
               />
             </View>
             <Pressable
@@ -697,51 +848,55 @@ export default function CheckoutScreen() {
       </ScrollView>
 
       <View style={styles.footer}>
-        <View>
-          <Text style={styles.footerMeta}>
-            {cartCount} items Ã‚Â· {delivery?.title ?? 'Delivery'}
-          </Text>
-          {orderError ? <Text style={styles.errorText}>{orderError}</Text> : null}
-          <Text style={styles.footerTotal}>{formatMoney(quote?.total ?? total)}</Text>
+        {orderError ? (
+          <Text style={[styles.errorText, styles.footerError]}>{orderError}</Text>
+        ) : null}
+        <View style={styles.footerRow}>
+          <View style={styles.footerSummary}>
+            <Text style={styles.footerMeta}>
+              {cartCount} items · {delivery?.title ?? 'Delivery'}
+            </Text>
+            <Text style={styles.footerTotal}>{formatMoney(quote?.total ?? total)}</Text>
+          </View>
+          <PrimaryButton
+            label={
+              processing
+                ? needsCardForm
+                  ? 'Paying…'
+                  : 'Processing...'
+                : cartCount === 0
+                  ? 'Cart is empty'
+                  : !isPickup && !canDeliver
+                    ? 'Add address'
+                    : !isPickup && !addressReady
+                      ? 'Complete address'
+                      : coverageBlocksCheckout
+                        ? coverageChecking
+                          ? 'Checking coverage...'
+                          : 'Delivery unavailable'
+                        : quoteBlocking
+                          ? 'Fix charges first'
+                          : needsCardForm && !cardReady
+                            ? 'Enter test card'
+                            : needsCardForm
+                              ? 'Pay & place order'
+                              : isPickup
+                                ? 'Place pickup order'
+                                : 'Place Order'
+            }
+            loading={processing}
+            disabled={
+              processing ||
+              cartCount === 0 ||
+              quoteBlocking ||
+              (!isPickup && !canDeliver) ||
+              (!isPickup && !addressReady) ||
+              (needsCardForm && !cardReady)
+            }
+            onPress={onPay}
+            style={styles.footerButton}
+          />
         </View>
-        <PrimaryButton
-          label={
-            processing
-              ? needsCardForm
-                ? 'PayingÃ¢â‚¬Â¦'
-                : 'Processing...'
-              : cartCount === 0
-                ? 'Cart is empty'
-                : !isPickup && !canDeliver
-                  ? 'Add address'
-                  : !isPickup && !addressReady
-                    ? 'Complete address'
-                    : coverageBlocksCheckout
-                      ? coverageChecking
-                        ? 'Checking coverage...'
-                        : 'Delivery unavailable'
-                      : quoteBlocking
-                        ? 'Fix charges first'
-                        : needsCardForm && !cardReady
-                          ? 'Enter test card'
-                          : needsCardForm
-                            ? 'Pay & place order'
-                            : isPickup
-                              ? 'Place pickup order'
-                              : 'Place Order'
-          }
-          loading={processing}
-          disabled={
-            processing ||
-            cartCount === 0 ||
-            quoteBlocking ||
-            (!isPickup && !canDeliver) ||
-            (!isPickup && !addressReady) ||
-            (needsCardForm && !cardReady)
-          }
-          onPress={onPay}
-          style={{ flex: 1, marginLeft: 16 }}
-        />
       </View>
     </View>
   );
@@ -752,9 +907,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'transparent',
   },
+  scroll: {
+    flex: 1,
+  },
   content: {
     paddingHorizontal: spacing.xl,
-    paddingBottom: 160,
+    paddingBottom: spacing.xxl,
   },
   section: {
     marginTop: spacing.lg,
@@ -814,6 +972,21 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     color: colors.text,
     backgroundColor: colors.glassStrong,
+  },
+  inputError: {
+    borderColor: '#B42318',
+  },
+  fieldLabel: {
+    marginTop: 4,
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  fieldError: {
+    marginTop: 2,
+    color: '#B42318',
+    fontSize: 12,
+    fontWeight: '600',
   },
   chargeRow: {
     flexDirection: 'row',
@@ -992,14 +1165,29 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
   },
   footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
     backgroundColor: colors.background,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
+  },
+  footerError: {
+    marginTop: 0,
+    marginBottom: spacing.sm,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  footerSummary: {
+    flexShrink: 1,
+    minWidth: 0,
+    marginRight: 16,
+  },
+  footerButton: {
+    flex: 1,
+    minWidth: 132,
   },
   footerMeta: {
     color: colors.textSecondary,
