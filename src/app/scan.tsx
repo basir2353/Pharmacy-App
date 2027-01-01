@@ -59,6 +59,13 @@ import {
 import { resolveApiCandidates } from '@/lib/apiConfig';
 import { getIsOnline, probeConnectivity } from '@/lib/connectivity';
 import { formatMoney } from '@/lib/format';
+import { checkPrescriptionImageAsset } from '@/lib/prescriptionImageCheck';
+import {
+  preparePrescriptionImageUpload,
+  prescriptionPickerErrorMessage,
+  prescriptionUploadErrorMessage,
+  validatePrescriptionImageAsset,
+} from '@/lib/prescriptionValidation';
 import { storeQueryForAddress } from '@/lib/storeDelivery';
 import {
   enqueueOfflineScan,
@@ -96,7 +103,10 @@ export default function ScanScreen() {
   const [capturing, setCapturing] = useState(false);
   const [capturedUri, setCapturedUri] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [sendMsg, setSendMsg] = useState('');
+  const [sendFeedback, setSendFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [identifyLoading, setIdentifyLoading] = useState(false);
   const [identifyError, setIdentifyError] = useState('');
   const [identifyResult, setIdentifyResult] = useState<ScanIdentifyResult | null>(null);
@@ -109,6 +119,7 @@ export default function ScanScreen() {
   const [lastLiveCode, setLastLiveCode] = useState('');
   const [scanFileName, setScanFileName] = useState('scan.jpg');
   const [scanMimeType, setScanMimeType] = useState('image/jpeg');
+  const [scanFileSize, setScanFileSize] = useState<number | null>(null);
   const analyzeSeq = useRef(0);
   const lastCodeRef = useRef('');
   const lastCodeAtRef = useRef(0);
@@ -164,7 +175,8 @@ export default function ScanScreen() {
     lastCodeAtRef.current = 0;
     void savePendingPhoto(null);
     setCapturedUri(null);
-    setSendMsg('');
+    setSendFeedback(null);
+    setScanFileSize(null);
     setIdentifyResult(null);
     setIdentifyError('');
     setOcrText('');
@@ -228,7 +240,12 @@ export default function ScanScreen() {
     transform: [{ translateY: scanLine.value * 220 - 110 }],
   }));
 
-  const startAnalysis = (uri?: string | null, mimeType?: string, fileName?: string) => {
+  const startAnalysis = (
+    uri?: string | null,
+    mimeType?: string,
+    fileName?: string,
+    fileSize?: number | null,
+  ) => {
     if (!uri) {
       setCaptureError('Capture or upload a photo so Hera can extract medicine text.');
       setPhase('aim');
@@ -239,7 +256,9 @@ export default function ScanScreen() {
     setCapturedUri(uri);
     setScanFileName(fileName || 'scan.jpg');
     setScanMimeType(mimeType || 'image/jpeg');
+    setScanFileSize(typeof fileSize === 'number' && Number.isFinite(fileSize) ? fileSize : null);
     setCaptureError('');
+    setSendFeedback(null);
     setIdentifyResult(null);
     setIdentifyError('');
     setOcrText('');
@@ -550,18 +569,43 @@ export default function ScanScreen() {
       setOfflineBanner(t('scan.ocrRequiresNetwork'));
       return;
     }
-    const result = await launchImageLibrary({
-      mediaType: 'photo',
-      quality: 0.8,
-      selectionLimit: 1,
-    });
-    if (result.didCancel) return;
-    const asset = result.assets?.[0];
-    if (!asset?.uri) {
-      setCaptureError('Could not read the selected image.');
+    let result: Awaited<ReturnType<typeof launchImageLibrary>>;
+    try {
+      result = await launchImageLibrary({
+        mediaType: 'photo',
+        // Keep original pixels for JPEG/PNG/WebP; quality < 1 forces Android to
+        // recompress, which corrupts WebP with the picker's JPEG encoder.
+        quality: 1,
+        selectionLimit: 1,
+      });
+    } catch (error: unknown) {
+      setCaptureError(
+        prescriptionPickerErrorMessage(error instanceof Error ? error.message : ''),
+      );
       return;
     }
-    startAnalysis(asset.uri, asset.type || 'image/jpeg', asset.fileName || 'gallery-scan.jpg');
+    if (result.didCancel) return;
+    if (result.errorMessage) {
+      setCaptureError(prescriptionPickerErrorMessage(result.errorMessage));
+      return;
+    }
+    const asset = result.assets?.[0];
+    const validationError = validatePrescriptionImageAsset(asset);
+    if (validationError || !asset?.uri) {
+      setCaptureError(validationError || 'Could not read the selected image.');
+      return;
+    }
+    const readableError = await checkPrescriptionImageAsset(asset);
+    if (readableError) {
+      setCaptureError(readableError);
+      return;
+    }
+    const upload = preparePrescriptionImageUpload({
+      imageUri: asset.uri,
+      fileName: asset.fileName,
+      mimeType: asset.type,
+    });
+    startAnalysis(upload.imageUri, upload.mimeType, upload.fileName, asset.fileSize);
   };
 
   if (permission === 'loading') {
@@ -887,9 +931,16 @@ export default function ScanScreen() {
                       Send this captured photo and extracted text to your selected pharmacy for review.
                     </Text>
                   )}
-                  {sendMsg ? (
-                    <Text style={[styles.productMeta, { color: colors.accentDark, fontWeight: '700', marginTop: 6 }]}>
-                      {sendMsg}
+                  {sendFeedback ? (
+                    <Text
+                      style={[
+                        styles.productMeta,
+                        sendFeedback.tone === 'error'
+                          ? styles.sendErrorText
+                          : styles.sendSuccessText,
+                      ]}
+                    >
+                      {sendFeedback.message}
                     </Text>
                   ) : null}
                   <PrimaryButton
@@ -899,18 +950,37 @@ export default function ScanScreen() {
                     onPress={() => {
                       if (!capturedUri || !selectedStoreId || sending || !ocrText) {
                         if (!selectedStoreId) {
-                          setSendMsg('Choose a pharmacy before sending to a pharmacist.');
+                          setSendFeedback({
+                            tone: 'error',
+                            message: 'Choose a pharmacy before sending to a pharmacist.',
+                          });
                         }
                         return;
                       }
-                      setSending(true);
-                      setSendMsg('');
-                      void submitPrescription({
-                        storeId: selectedStoreId,
-                        uploadType,
+                      const validationError = validatePrescriptionImageAsset({
+                        uri: capturedUri,
+                        type: scanMimeType,
+                        fileName: scanFileName,
+                        fileSize: scanFileSize,
+                      });
+                      if (validationError) {
+                        setSendFeedback({ tone: 'error', message: validationError });
+                        return;
+                      }
+                      const upload = preparePrescriptionImageUpload({
                         imageUri: capturedUri,
                         fileName: scanFileName,
                         mimeType: scanMimeType,
+                      });
+                      setSending(true);
+                      setSendFeedback(null);
+                      void submitPrescription({
+                        storeId: selectedStoreId,
+                        uploadType,
+                        imageUri: upload.imageUri,
+                        fileName: upload.fileName,
+                        mimeType: upload.mimeType,
+                        fileSize: scanFileSize ?? undefined,
                         scannedText: ocrText,
                         medicineName:
                           identifyResult?.identified?.product.name ||
@@ -931,16 +1001,18 @@ export default function ScanScreen() {
                         .then((prescription) => {
                           setPrescriptionNumber(null);
                           void savePendingPhoto(null);
-                          setSendMsg(`${prescription.number} sent for pharmacist review.`);
+                          setSendFeedback({
+                            tone: 'success',
+                            message: `${prescription.number} sent for pharmacist review.`,
+                          });
                         })
                         .catch(async (error: unknown) => {
-                          const message =
-                            error instanceof Error ? error.message : 'Could not send prescription';
-                          if (/sign in|auth/i.test(message) && capturedUri) {
+                          const rawMessage = error instanceof Error ? error.message : '';
+                          if (/sign in|auth/i.test(rawMessage) && capturedUri) {
                             await savePendingPhoto({
-                              imageUri: capturedUri,
-                              fileName: scanFileName,
-                              mimeType: scanMimeType,
+                              imageUri: upload.imageUri,
+                              fileName: upload.fileName,
+                              mimeType: upload.mimeType,
                               uploadType,
                               medicineName:
                                 identifyResult?.identified?.product.name || medicineHint || undefined,
@@ -949,7 +1021,13 @@ export default function ScanScreen() {
                               phase: 'analyzed',
                             });
                           }
-                          setSendMsg(message);
+                          setSendFeedback({
+                            tone: 'error',
+                            message: prescriptionUploadErrorMessage(
+                              error,
+                              'Could not send prescription. Please try again.',
+                            ),
+                          });
                         })
                         .finally(() => setSending(false));
                     }}
@@ -1642,6 +1720,16 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     marginBottom: 8,
+  },
+  sendSuccessText: {
+    color: colors.accentDark,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  sendErrorText: {
+    color: colors.danger,
+    fontWeight: '700',
+    marginTop: 6,
   },
   permissionBox: {
     flex: 1,

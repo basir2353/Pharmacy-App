@@ -33,6 +33,8 @@ export type Product = {
 export type CartItem = {
   productId: string;
   quantity: number;
+  /** Checkout selection flag. Missing means selected (preserves old stored carts). */
+  selected?: boolean;
 };
 
 export type Address = {

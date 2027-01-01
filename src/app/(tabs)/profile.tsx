@@ -1,11 +1,17 @@
 ﻿import Ionicons from 'react-native-vector-icons/Ionicons';
 import { router } from '@/navigation/router';
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GlassCard } from '@/components/glass';
 import { useApp } from '@/context/AppContext';
+import { HeraAlert } from '@/context/HeraAlert';
+import {
+  buildLogoutConfirmation,
+  createLogoutGate,
+  type LogoutGate,
+} from '@/lib/logoutConfirmation';
 import { colors, radii, spacing, shadows } from '@/theme';
 
 const MENU_SECTIONS = [
@@ -46,6 +52,36 @@ const MENU_SECTIONS = [
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const { favorites, lastOrder, user, orderCount, selectedAddressId, addresses, signOut } = useApp();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const loggingOutRef = useRef(false);
+  const logoutGateRef = useRef<LogoutGate | null>(null);
+
+  const confirmLogout = useCallback(() => {
+    if (loggingOutRef.current || loggingOut) return;
+    if (!logoutGateRef.current) logoutGateRef.current = createLogoutGate();
+    const dialog = buildLogoutConfirmation({
+      gate: logoutGateRef.current,
+      onLogout: async () => {
+        if (loggingOutRef.current) return;
+        loggingOutRef.current = true;
+        setLoggingOut(true);
+        try {
+          // Reuse the existing sign-out flow (session, cart, cache and auth cleanup).
+          await signOut();
+        } catch (error: unknown) {
+          HeraAlert.alert(
+            'Could not log out',
+            error instanceof Error && error.message ? error.message : 'Please try again.',
+            [{ text: 'OK' }],
+          );
+        } finally {
+          loggingOutRef.current = false;
+          setLoggingOut(false);
+        }
+      },
+    });
+    HeraAlert.alert(dialog.title, dialog.message, dialog.buttons);
+  }, [loggingOut, signOut]);
 
   const home = addresses.find((item) => item.id === selectedAddressId) ?? addresses[0] ?? {
     id: '',
@@ -195,17 +231,27 @@ export default function ProfileScreen() {
       ))}
 
       <GlassCard intensity="strong" padded={false} style={styles.accountActions}>
-        <Pressable style={styles.menuItem} onPress={() => signOut()}>
+        <Pressable
+          style={[styles.menuItem, loggingOut && styles.menuItemDisabled]}
+          disabled={loggingOut}
+          onPress={confirmLogout}
+        >
           <View style={styles.menuLeft}>
             <View style={styles.logoutIcon}>
               <Ionicons name="log-out-outline" size={18} color={colors.danger} />
             </View>
-            <Text style={[styles.menuLabel, { color: colors.danger }]}>Sign out</Text>
+            <Text style={[styles.menuLabel, { color: colors.danger }]}>
+              {loggingOut ? 'Signing out…' : 'Sign out'}
+            </Text>
           </View>
           <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
         </Pressable>
         <View style={styles.menuBorder} />
-        <Pressable style={styles.menuItem} onPress={() => signOut()}>
+        <Pressable
+          style={[styles.menuItem, loggingOut && styles.menuItemDisabled]}
+          disabled={loggingOut}
+          onPress={confirmLogout}
+        >
           <View style={styles.menuLeft}>
             <View style={styles.menuIcon}>
               <Ionicons name="swap-horizontal-outline" size={18} color={colors.text} />
@@ -341,6 +387,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#E5F6F1', alignItems: 'center', justifyContent: 'center',
   },
   menuLabel: { color: '#244D47', fontSize: 14, fontWeight: '700' },
+  menuItemDisabled: { opacity: 0.55 },
   accountActions: {
     marginTop: 25, borderRadius: 22, backgroundColor: '#FFFFFF',
     borderWidth: 1, borderColor: '#DCEDE8', elevation: 2,

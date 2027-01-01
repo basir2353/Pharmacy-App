@@ -23,6 +23,10 @@ import {
   requestWithFailover,
 } from './apiTransport';
 import { normalizeCheckoutAddressCoords } from './checkoutAddress';
+import {
+  preparePrescriptionImageUpload,
+  validatePrescriptionImageAsset,
+} from './prescriptionValidation';
 import type {
   Address,
   AddressInput,
@@ -1059,6 +1063,7 @@ export async function loadPrescriptions(familyMemberId?: string): Promise<Prescr
 
 export async function submitPrescription(input: {
   storeId: string;
+  familyMemberId?: string;
   uploadType?: 'medicine_packaging' | 'prescription';
   scannedText?: string;
   customerNote?: string;
@@ -1068,9 +1073,24 @@ export async function submitPrescription(input: {
   imageUri: string;
   fileName?: string;
   mimeType?: string;
+  fileSize?: number;
 }) {
+  const validationError = validatePrescriptionImageAsset({
+    uri: input.imageUri,
+    type: input.mimeType,
+    fileName: input.fileName,
+    fileSize: input.fileSize,
+  });
+  if (validationError) throw new Error(validationError);
+  const upload = preparePrescriptionImageUpload({
+    imageUri: input.imageUri,
+    fileName: input.fileName,
+    mimeType: input.mimeType,
+  });
+
   const form = new FormData();
   form.append('storeId', input.storeId);
+  if (input.familyMemberId) form.append('familyMemberId', input.familyMemberId);
   form.append('uploadType', input.uploadType || 'prescription');
   if (input.scannedText) form.append('scannedText', input.scannedText);
   if (input.customerNote) form.append('customerNote', input.customerNote);
@@ -1078,9 +1098,9 @@ export async function submitPrescription(input: {
   if (input.linkedProductId) form.append('linkedProductId', input.linkedProductId);
   if (input.detectedDetails) form.append('detectedDetails', JSON.stringify(input.detectedDetails));
   form.append('image', {
-    uri: input.imageUri,
-    name: input.fileName || 'prescription.jpg',
-    type: input.mimeType || 'image/jpeg',
+    uri: upload.imageUri,
+    name: upload.fileName,
+    type: upload.mimeType,
   } as unknown as Blob);
   const payload = (await request('/prescriptions', { method: 'POST', body: form })) as {
     prescription: Prescription;
@@ -1092,17 +1112,33 @@ export async function replacePrescriptionImage(
   number: string,
   input: {
     imageUri: string;
+    fileName?: string;
+    mimeType?: string;
+    fileSize?: number;
     scannedText?: string;
     detectedDetails?: import('../types').DetectedMedicine;
   },
 ) {
+  const validationError = validatePrescriptionImageAsset({
+    uri: input.imageUri,
+    type: input.mimeType,
+    fileName: input.fileName,
+    fileSize: input.fileSize,
+  });
+  if (validationError) throw new Error(validationError);
+  const upload = preparePrescriptionImageUpload({
+    imageUri: input.imageUri,
+    fileName: input.fileName,
+    mimeType: input.mimeType,
+  });
+
   const form = new FormData();
   if (input.scannedText) form.append('scannedText', input.scannedText);
   if (input.detectedDetails) form.append('detectedDetails', JSON.stringify(input.detectedDetails));
   form.append('image', {
-    uri: input.imageUri,
-    name: 'prescription.jpg',
-    type: 'image/jpeg',
+    uri: upload.imageUri,
+    name: upload.fileName,
+    type: upload.mimeType,
   } as unknown as Blob);
   const payload = (await request(`/prescriptions/${encodeURIComponent(number)}/replace-image`, {
     method: 'POST',

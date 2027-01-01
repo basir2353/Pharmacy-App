@@ -15,6 +15,7 @@ import { CartItemCard } from '@/components/CartItemCard';
 import { GlassCard, GlassInput } from '@/components/glass';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { useApp } from '@/context/AppContext';
+import { isCartItemSelected } from '@/lib/cartSelection';
 import { formatMoney } from '@/lib/format';
 import { colors, radii, shadows, spacing } from '@/theme';
 
@@ -23,6 +24,11 @@ export default function CartScreen() {
   const {
     cart,
     cartCount,
+    selectedCartCount,
+    selectedCartLineCount,
+    allCartItemsSelected,
+    toggleCartItemSelected,
+    setAllCartItemsSelected,
     discount,
     subtotal,
     total,
@@ -95,15 +101,46 @@ export default function CartScreen() {
           <>
             {storeSwitchMessage ? <Text style={styles.emptyBody}>{storeSwitchMessage}</Text> : null}
             {quoteError ? <Text style={styles.emptyBody}>{quoteError}</Text> : null}
+            <View style={styles.selectionBar}>
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: allCartItemsSelected }}
+                accessibilityLabel={
+                  allCartItemsSelected ? 'Deselect all cart items' : 'Select all cart items'
+                }
+                onPress={() => setAllCartItemsSelected(!allCartItemsSelected)}
+                style={({ pressed }) => [styles.selectAllButton, pressed && { opacity: 0.7 }]}
+              >
+                <Ionicons
+                  name={allCartItemsSelected ? 'checkbox' : 'square-outline'}
+                  size={22}
+                  color={allCartItemsSelected ? colors.primary : colors.textSecondary}
+                />
+                <Text style={styles.selectAllText}>
+                  {allCartItemsSelected ? 'Deselect all' : 'Select all'}
+                </Text>
+              </Pressable>
+              <Text style={styles.selectionCount}>
+                {selectedCartLineCount} of {cart.length} selected
+              </Text>
+            </View>
+            {selectedCartCount === 0 ? (
+              <Text style={styles.selectionHint}>
+                Select at least one item to check out. Unselected items stay saved in your cart.
+              </Text>
+            ) : null}
             <GlassCard intensity="strong" padded={false} style={styles.itemsCard}>
               {cart.map((item) => {
                 const product = getProduct(item.productId);
                 if (!product) return null;
+                const selected = isCartItemSelected(item);
                 return (
                   <View key={item.productId} style={styles.itemShell}>
                     <CartItemCard
                       product={product}
                       quantity={item.quantity}
+                      selected={selected}
+                      onToggleSelected={() => toggleCartItemSelected(item.productId)}
                       onChangeQuantity={(qty) => setQuantity(item.productId, qty)}
                     />
                   </View>
@@ -145,7 +182,7 @@ export default function CartScreen() {
                   {formatMoney(quote?.productSubtotal ?? subtotal)}
                 </Text>
               </View>
-              {promoApplied && activePromo ? (
+              {promoApplied && activePromo && selectedCartCount > 0 ? (
                 <View style={styles.summaryRow}>
                   <Text style={styles.summaryLabel}>Promo ({activePromo.code})</Text>
                   <Text style={[styles.summaryValue, { color: colors.accent }]}>
@@ -184,8 +221,14 @@ export default function CartScreen() {
       {cart.length > 0 ? (
         <View style={[styles.footer, { bottom: 88 + insets.bottom + 12, paddingBottom: 12 }]}>
           <PrimaryButton
-            label={`Checkout Â· ${formatMoney(total)}`}
+            label={
+              selectedCartCount === 0
+                ? 'Select items to checkout'
+                : `Checkout ${selectedCartCount} item${selectedCartCount === 1 ? '' : 's'} · ${formatMoney(total)}`
+            }
+            disabled={selectedCartCount === 0}
             onPress={() => {
+              if (selectedCartCount === 0) return;
               const next = beginCheckout();
               if (next === 'auth' || !isAuthenticated) {
                 // AuthNavigator remounts via session/authStatus â€” do not push SignIn onto Main.
@@ -275,6 +318,39 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginBottom: 12,
     textAlign: 'center',
+  },
+  selectionBar: {
+    marginBottom: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  selectAllButton: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  selectAllText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  selectionCount: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  selectionHint: {
+    marginBottom: spacing.sm,
+    fontSize: 13,
+    color: colors.textSecondary,
   },
   itemsCard: {
     marginBottom: spacing.md,

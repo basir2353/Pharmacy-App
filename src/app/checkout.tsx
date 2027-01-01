@@ -60,6 +60,8 @@ export default function CheckoutScreen() {
   const {
     cart,
     cartCount,
+    selectedCartCount,
+    selectedCartLineCount,
     products,
     total,
     addresses,
@@ -180,6 +182,7 @@ export default function CheckoutScreen() {
         ? `${nearbyMessage} Choose a nearer address or select Store Pickup.`
         : `${nearbyMessage || 'No pharmacy can deliver to this address.'} Delivery is limited to a ${deliveryRadiusKm} km radius from your selected address; choose a nearer address or select Store Pickup.`;
   const quoteBlocking =
+    selectedCartCount === 0 ||
     Boolean(quoteError && !checkoutPlan?.split) ||
     !quote ||
     coverageBlocksCheckout ||
@@ -327,8 +330,12 @@ export default function CheckoutScreen() {
 
   const onPay = () => {
     if (processing) return;
-    if (cartCount === 0) {
-      setOrderError('Cart is empty');
+    if (selectedCartCount === 0) {
+      setOrderError(
+        cartCount === 0
+          ? 'Cart is empty'
+          : 'Select at least one item in your cart to check out',
+      );
       return;
     }
     if (!isPickup && !canDeliver) {
@@ -415,6 +422,21 @@ export default function CheckoutScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
+        <Text style={styles.selectionSummary}>
+          {selectedCartLineCount} of {cart.length} cart items selected
+        </Text>
+        {selectedCartCount === 0 ? (
+          <Text style={styles.warnMeta}>
+            {cartCount === 0
+              ? 'Your cart is empty. Add medicines before checkout.'
+              : 'Select at least one item in your cart to check out.'}
+          </Text>
+        ) : cart.length > selectedCartLineCount ? (
+          <Text style={styles.cardMeta}>
+            Only selected items are included in this order. Unselected items stay in your cart after checkout.
+          </Text>
+        ) : null}
+
         <Text style={styles.section}>{isPickup ? 'Pickup store' : 'Deliver to'}</Text>
         {isPickup ? (
           <GlassCard intensity="strong" style={styles.card}>
@@ -707,7 +729,13 @@ export default function CheckoutScreen() {
               : ''}
           </Text>
         ) : null}
-        {cartCount === 0 ? <Text style={styles.cardMeta}>Cart is empty. Add medicines before checkout.</Text> : null}
+        {selectedCartCount === 0 ? (
+          <Text style={styles.cardMeta}>
+            {cartCount === 0
+              ? 'Cart is empty. Add medicines before checkout.'
+              : 'No items selected. Go back to your cart and select at least one item to check out.'}
+          </Text>
+        ) : null}
 
         <Text style={styles.section}>Charges</Text>
         <GlassCard intensity="strong" style={[styles.card, styles.cardColumn, styles.chargesCard]}>
@@ -854,7 +882,8 @@ export default function CheckoutScreen() {
         <View style={styles.footerRow}>
           <View style={styles.footerSummary}>
             <Text style={styles.footerMeta}>
-              {cartCount} items · {delivery?.title ?? 'Delivery'}
+              {selectedCartCount} selected item{selectedCartCount === 1 ? '' : 's'} ·{' '}
+              {delivery?.title ?? 'Delivery'}
             </Text>
             <Text style={styles.footerTotal}>{formatMoney(quote?.total ?? total)}</Text>
           </View>
@@ -864,8 +893,10 @@ export default function CheckoutScreen() {
                 ? needsCardForm
                   ? 'Paying…'
                   : 'Processing...'
-                : cartCount === 0
-                  ? 'Cart is empty'
+                : selectedCartCount === 0
+                  ? cartCount === 0
+                    ? 'Cart is empty'
+                    : 'Select items in cart'
                   : !isPickup && !canDeliver
                     ? 'Add address'
                     : !isPickup && !addressReady
@@ -887,7 +918,7 @@ export default function CheckoutScreen() {
             loading={processing}
             disabled={
               processing ||
-              cartCount === 0 ||
+              selectedCartCount === 0 ||
               quoteBlocking ||
               (!isPickup && !canDeliver) ||
               (!isPickup && !addressReady) ||
@@ -913,6 +944,12 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: spacing.xl,
     paddingBottom: spacing.xxl,
+  },
+  selectionSummary: {
+    marginTop: spacing.md,
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
   },
   section: {
     marginTop: spacing.lg,
